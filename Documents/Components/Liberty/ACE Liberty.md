@@ -910,6 +910,11 @@ drawn at all.
 | chunk | number | 256 | Chunk size in metres |
 | lods | object[] | — | `{ source, range }` in increasing range; `source` is a list of locations as for a mesh |
 | collide | object | — | Makes the instances solid (§2.3.14, §2.3.26). A trunk, `{ radius, height, base }`, as a cylinder in metres at unit scale about each instance's origin, and optionally a `crown`, `{ radius, base, height }`, above it. Scaled with the instance. The entity must carry a tag the query selects |
+| sway | object | — | Wind. `{ amount, speed, scale }`: the tops of the instances are blown about, by up to `amount` metres, at `speed` radians a second, the swell varying over the ground at `scale` radians a metre. A vertex moves in proportion to the square of its height above its instance's origin (full at half a metre and over), so the roots stay put. Done where vertices are placed, so it costs nothing per instance |
+| skin | object | — | `{ base, tile, desaturate, shade, tint, soften, blend }`: the instances are painted, whatever their models carry, with the picture `base`, laid on in the world from three directions so that it runs on from one instance into the next and into the ground, `tile` metres to the repeat (default 8), drained of `desaturate` (0.4) of its colour and multiplied by `shade` (1) and by `tint` (a colour, white: to match what lights the ground); their own relief and shine are dropped and their surface normals are turned `soften` (0.35) of the way toward straight up, so that they are lit as smoothly as the ground is; and, as the terrain's own rock does over `blend` metres (340), fading to the picture's average colour with distance: the terrain's own treatment of rock (§2.3.18), so rocks laid over a mountain belong to it |
+| lit | string | — | `"up"`: the back of a surface is lit as its front is, as foliage that faces the sky whichever side is seen. Otherwise a surface seen from behind is lit as a back |
+
+A chunk is built whole when the viewer comes within range of it, so a scatter of fine, dense detail (grass) is cut into small chunks, and a scatter of large things into large ones.
 
 Scattered instances do not answer ray or pick queries, and answer overlaps only if `collide` is
 given.
@@ -930,6 +935,8 @@ An emitter at its entity. Emission is a standing state rather than a command, so
 raising `emitting` for a moment, and the component keeps to the data and state split.
 
 `source` is the sprite, a list of locations.
+
+Particles are drawn after everything of the world, translucent surfaces included (the sea, ground fading with distance, a body fading out), and before any overlay (§2.3.4), with the world's depth: they are hidden by what is nearer than them and by nothing that is farther.
 
 **data**
 

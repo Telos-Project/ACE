@@ -2934,7 +2934,7 @@
 
 					/* An overlay (order 10 and above) is drawn in a layer of its own, over everything, with a fresh depth buffer. */
 					if(data.order != null && data.order >= 10)
-						target.renderingGroupId = 1;
+						target.renderingGroupId = 3;
 
 				});
 
@@ -3182,7 +3182,7 @@
 				plane.alphaIndex = data.order != null ? data.order : 0;
 
 				if(data.order != null && data.order >= 10)
-					plane.renderingGroupId = 1;
+					plane.renderingGroupId = 3;
 
 				own(plane, instance.entityKey);
 

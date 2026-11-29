@@ -333,7 +333,7 @@
 			vec4 sp = texture2D(splat, suv);
 
 			// steep ground is rock whatever the splat map says
-			float steep = smoothstep(0.34, 0.56, 1.0 - N.y);
+			float steep = smoothstep(0.24, 0.46, 1.0 - N.y);
 			float wRock = clamp(max(sp.r, steep), 0.0, 1.0);
 			float wSnow = sp.b * (1.0 - smoothstep(0.52, 0.80, 1.0 - N.y));
 			float wSand = sp.g * (1.0 - steep);
@@ -348,6 +348,7 @@
 
 			vec3 albedo = vec3(0.0);
 			vec2 nm = vec2(0.0);
+			vec3 nr = vec3(0.0);
 			float detail = 1.0 - smoothstep(40.0, 260.0, dist);
 
 			if (wGrass > 0.003) {
@@ -376,14 +377,21 @@
 				float rl = dot(r, vec3(0.3, 0.59, 0.11));
 				r = mix(r, vec3(rl), 0.4) * vec3(0.88, 0.9, 0.97);
 				albedo += wRock * r;
-				if (detail > 0.0) nm += wRock * (1.0 - steep) * (texture2D(rockN, p / rt).xy * 2.0 - 1.0);   // projected from above, a normal map only streaks a cliff
+				// the relief of the rock is projected from all three ways, as its colour is, so that a cliff is rough as well as flat ground
+				if (detail > 0.0) {
+					vec2 ny = texture2D(rockN, p / rt).xy * 2.0 - 1.0;
+					vec2 nx = texture2D(rockN, vWorld.zy / rt).xy * 2.0 - 1.0;
+					vec2 nz = texture2D(rockN, vWorld.xy / rt).xy * 2.0 - 1.0;
+					nr += wRock * (bw.y * vec3(ny.x, 0.0, ny.y) + bw.x * vec3(0.0, nx.y, nx.x) + bw.z * vec3(nz.x, nz.y, 0.0));
+				}
+				albedo *= mix(1.0, 0.82, wRock * steep);
 			}
 
 			// woodland: darker, greener ground under the trees, which is also what shows from far above
 			float woods = texture2D(forestMap, suv).r;
 			albedo *= mix(vec3(1.0), vec3(0.5, 0.66, 0.42), woods * 0.9);
 
-			vec3 n = normalize(N + vec3(nm.x, 0.0, nm.y) * 0.9 * detail);
+			vec3 n = normalize(N + vec3(nm.x, 0.0, nm.y) * 0.9 * detail + nr * 1.25 * detail);
 
 			float ndl = max(dot(n, sunDir), 0.0);
 			vec3 hemi = mix(groundColor, skyColor, n.y * 0.5 + 0.5);
@@ -966,6 +974,172 @@
 
 	const RECORD = 5; // x, y, z, yaw, scale
 
+	/*
+
+		Wind. A scatter whose data has `sway` ({ amount, speed, scale }, in metres,
+		radians per second and radians per metre) has the tops of its instances
+		blown about: each vertex is moved sideways in the world by a swell of sines
+		of the time and of where it is, more the higher it is above its own root
+		(over the first half metre of the model, and by the square of that, so a
+		root stays put). It is done in the vertex shader, as a plugin of the
+		material, so a field of ten thousand tufts costs nothing more to move than
+		to draw.
+
+	*/
+	const swayed = (material, sway) => {
+
+		if(material == null || material.aceSway === true || BABYLON.MaterialPluginBase == null)
+			return;
+
+		material.aceSway = true;
+
+		class Sway extends BABYLON.MaterialPluginBase {
+
+			constructor(owner) {
+
+				super(owner, "AceSway", 300, { ACE_SWAY: false });
+				this._enable(true);
+			}
+
+			getClassName() { return "AceSway"; }
+
+			prepareDefines(defines) { defines.ACE_SWAY = true; }
+
+			getUniforms() {
+
+				return {
+					ubo: [{ name: "aceSway", size: 4, type: "vec4" }],
+					vertex: "uniform vec4 aceSway;"
+				};
+			}
+
+			bindForSubMesh(uniformBuffer) {
+
+				uniformBuffer.updateFloat4(
+					"aceSway",
+					sway.amount != null ? sway.amount : 0.1,
+					sway.speed != null ? sway.speed : 1.6,
+					sway.scale != null ? sway.scale : 0.3,
+					performance.now() / 1000
+				);
+			}
+
+			getCustomCode(shaderType) {
+
+				if(shaderType !== "vertex")
+					return null;
+
+				return {
+					CUSTOM_VERTEX_UPDATE_WORLDPOS: `
+						float aceH = clamp(positionUpdated.y * 2.0, 0.0, 1.0); aceH *= aceH;
+						float aceT = aceSway.w * aceSway.y;
+						vec2 aceP = worldPos.xz * aceSway.z;
+						worldPos.x += (sin(aceT + aceP.x + aceP.y * 0.7) + 0.45 * sin(aceT * 2.3 + aceP.y * 1.9 + 1.7)) * aceSway.x * aceH;
+						worldPos.z += (sin(aceT * 0.8 + aceP.y - aceP.x * 0.6 + 0.9) + 0.35 * sin(aceT * 1.9 - aceP.x * 1.3)) * aceSway.x * 0.6 * aceH;
+					`
+				};
+			}
+		}
+
+		new Sway(material);
+	};
+
+	/*
+
+		A scatter whose data has `skin` ({ base, tile, desaturate, shade }) is
+		painted, whatever its models carry, as the ground's rock is: the picture
+		`base`, laid on in the world from three directions (so that it runs on
+		from one instance into the next, and into the ground), `tile` metres to
+		the repeat, drained of `desaturate` of its colour and darkened by `shade`,
+		as the terrain does its own rock. Rocks laid over a mountain are then of
+		the mountain, and not objects on it.
+
+	*/
+	const skinned = (material, skin, scene) => {
+
+		if(material == null || material.aceSkin === true || BABYLON.MaterialPluginBase == null || skin.base == null)
+			return;
+
+		material.aceSkin = true;
+
+		/* its own relief and shine belong to the model, not to the ground: the shading is of its shape alone, and dull */
+		if("metallic" in material) {
+
+			material.metallic = 0;
+			material.roughness = 1;
+			material.metallicTexture = null;
+			material.bumpTexture = null;
+		}
+
+		let picture = new BABYLON.Texture(skin.base, scene, false, true, BABYLON.Texture.TRILINEAR_SAMPLINGMODE);
+
+		picture.wrapU = picture.wrapV = BABYLON.Texture.WRAP_ADDRESSMODE;
+		picture.anisotropicFilteringLevel = 8;
+
+		class Skin extends BABYLON.MaterialPluginBase {
+
+			constructor(owner) {
+
+				super(owner, "AceSkin", 310, { ACE_SKIN: false });
+				this._enable(true);
+			}
+
+			getClassName() { return "AceSkin"; }
+
+			prepareDefines(defines) { defines.ACE_SKIN = true; }
+
+			getSamplers(samplers) { samplers.push("aceSkin"); }
+
+			getUniforms() {
+
+				return {
+					ubo: [{ name: "aceSkinInfo", size: 4, type: "vec4" }, { name: "aceSkinTint", size: 4, type: "vec4" }],
+					fragment: "uniform vec4 aceSkinInfo; uniform vec4 aceSkinTint;"
+				};
+			}
+
+			bindForSubMesh(uniformBuffer) {
+
+				uniformBuffer.updateFloat4(
+					"aceSkinInfo",
+					skin.tile != null ? skin.tile : 8,
+					skin.desaturate != null ? skin.desaturate : 0.4,
+					skin.shade != null ? skin.shade : 1,
+					skin.blend != null ? skin.blend : 340
+				);
+
+				let tint = Array.isArray(skin.tint) ? skin.tint : [1, 1, 1];
+
+				uniformBuffer.updateFloat4("aceSkinTint", tint[0], tint[1], tint[2], skin.soften != null ? skin.soften : 0.35);
+				uniformBuffer.setTexture("aceSkin", picture);
+			}
+
+			getCustomCode(shaderType) {
+
+				if(shaderType !== "fragment")
+					return null;
+
+				return {
+					CUSTOM_FRAGMENT_DEFINITIONS: "uniform sampler2D aceSkin;",
+					CUSTOM_FRAGMENT_BEFORE_LIGHTS: `
+						normalW = normalize(mix(normalW, vec3(0.0, 1.0, 0.0), aceSkinTint.w));
+						vec3 aceW = pow(abs(normalW), vec3(4.0)); aceW /= (aceW.x + aceW.y + aceW.z);
+						vec3 aceC = texture2D(aceSkin, vPositionW.zy / aceSkinInfo.x).rgb * aceW.x
+							+ texture2D(aceSkin, vPositionW.xz / aceSkinInfo.x).rgb * aceW.y
+							+ texture2D(aceSkin, vPositionW.xy / aceSkinInfo.x).rgb * aceW.z;
+						aceC = pow(aceC, vec3(2.2));
+						vec3 aceM = pow(texture2D(aceSkin, vPositionW.xz / (aceSkinInfo.x * 27.0), 9.0).rgb, vec3(2.2));
+						aceC = mix(aceC, aceM, smoothstep(aceSkinInfo.w * 0.25, aceSkinInfo.w * 1.1, length(vEyePosition.xyz - vPositionW)));
+						aceC = mix(aceC, vec3(dot(aceC, vec3(0.3, 0.59, 0.11))), aceSkinInfo.y) * vec3(0.88, 0.9, 0.97) * aceSkinInfo.z * aceSkinTint.rgb;
+						surfaceAlbedo = aceC;
+					`
+				};
+			}
+		}
+
+		new Skin(material);
+	};
+
 	const scatter = {
 
 		type: "scatter",
@@ -1212,6 +1386,21 @@
 
 					*/
 					mesh.parent = null;
+
+					if(isObject(instance.data.sway))
+						swayed(mesh.material, instance.data.sway);
+
+					if(isObject(instance.data.skin))
+						skinned(mesh.material, instance.data.skin, scene);
+
+					/*
+
+						`lit: "up"`: the back of a surface is not lit as a back, but as the
+						front is (a blade of grass faces the sky whichever side one sees).
+
+					*/
+					if(instance.data.lit === "up" && mesh.material != null && "twoSidedLighting" in mesh.material)
+						mesh.material.twoSidedLighting = false;
 
 					/*
 
@@ -1540,6 +1729,18 @@
 				data.capacity != null ? data.capacity : 300,
 				scene
 			);
+
+			/*
+
+				Particles are drawn in a group of their own, after everything of the
+				world and before the interface (which is 3; a scene has groups 0 to 3 only), with the world's depth
+				kept. In the world's own group they are drawn before its translucent
+				things (the sea, ground fading with distance, a body fading out),
+				which, drawn over them, hide them.
+
+			*/
+			system.renderingGroupId = 2;
+			scene.setRenderingAutoClearDepthStencil(2, false);
 
 			let location = sourcesOf(instance.source)[0];
 
