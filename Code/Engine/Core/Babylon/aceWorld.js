@@ -335,7 +335,7 @@
 			// steep ground is rock whatever the splat map says
 			float steep = smoothstep(0.24, 0.46, 1.0 - N.y);
 			float wRock = clamp(max(sp.r, steep), 0.0, 1.0);
-			float wSnow = sp.b * (1.0 - smoothstep(0.52, 0.80, 1.0 - N.y));
+			float wSnow = sp.b * (1.0 - smoothstep(0.80, 0.96, 1.0 - N.y));
 			float wSand = sp.g * (1.0 - steep);
 			wRock *= 1.0 - wSnow;
 			float wDirt = sp.a * (1.0 - steep);
@@ -513,6 +513,60 @@
 		different levels cannot show a crack between them.
 
 	*/
+	/*
+
+		The triangles of a chunk depend only on how many vertices it has along a
+		side, so they are made once for each size and shared, and the vertices are
+		written straight into typed arrays of the size they will be: this runs
+		whenever the viewer's movement asks for a piece of ground to be drawn
+		finer or coarser, and as lists that grow it made a great deal of
+		garbage.
+
+	*/
+	const chunkIndexCache = new Map();
+
+	const chunkIndices = per => {
+
+		let cached = chunkIndexCache.get(per);
+
+		if(cached != null)
+			return cached;
+
+		let vertices = per * per + 4 * per;
+		let list = [];
+
+		for(let j = 0; j < per - 1; j++) {
+
+			for(let i = 0; i < per - 1; i++) {
+
+				let a = j * per + i, b = a + 1, c = a + per, d = c + 1;
+
+				list.push(a, b, c, b, d, c);
+			}
+		}
+
+		/* the skirts: a strip under each edge, which hides the crack between chunks of different detail */
+		const edge = (index, start) => {
+
+			for(let k = 0; k < per - 1; k++) {
+
+				let top = index(k), topNext = index(k + 1);
+
+				list.push(top, topNext, start + k, topNext, start + k + 1, start + k);
+			}
+		};
+
+		edge(k => k, per * per);                                  // north (row 0)
+		edge(k => (per - 1) * per + k, per * per + per);          // south
+		edge(k => k * per, per * per + 2 * per);                  // west
+		edge(k => k * per + per - 1, per * per + 3 * per);        // east
+
+		cached = vertices < 65536 ? new Uint16Array(list) : new Uint32Array(list);
+		chunkIndexCache.set(per, cached);
+
+		return cached;
+	};
+
 	const chunkGeometry = (grid, column, row, step, skirt) => {
 
 		let { heights, width, height, size, elevation, cells } = grid;
@@ -521,30 +575,31 @@
 		let rise = elevation[1] - elevation[0];
 		let per = cells / step + 1;
 
+		let positions = new Float32Array((per * per + 4 * per) * 3);
+		let normals = new Float32Array((per * per + 4 * per) * 3);
+
 		const at = (i, j) => heights[
-			Math.min(Math.max(j, 0), height - 1) * width +
-			Math.min(Math.max(i, 0), width - 1)
+			(j < 0 ? 0 : j > height - 1 ? height - 1 : j) * width +
+			(i < 0 ? 0 : i > width - 1 ? width - 1 : i)
 		];
 
-		let positions = [];
-		let normals = [];
-		let indices = [];
+		let cursor = 0;
 
 		const vertex = (i, j, drop) => {
 
-			let y = elevation[0] + rise * at(i, j);
-
-			positions.push(
-				(i / (width - 1) - 0.5) * size[0],
-				y - drop,
-				(0.5 - j / (height - 1)) * size[1]
-			);
+			positions[cursor] = (i / (width - 1) - 0.5) * size[0];
+			positions[cursor + 1] = elevation[0] + rise * at(i, j) - drop;
+			positions[cursor + 2] = (0.5 - j / (height - 1)) * size[1];
 
 			let dx = (at(i + step, j) - at(i - step, j)) * rise / (2 * step * cellX);
 			let dz = (at(i, j - step) - at(i, j + step)) * rise / (2 * step * cellZ);
 			let length = Math.sqrt(dx * dx + 1 + dz * dz);
 
-			normals.push(-dx / length, 1 / length, -dz / length);
+			normals[cursor] = -dx / length;
+			normals[cursor + 1] = 1 / length;
+			normals[cursor + 2] = -dz / length;
+
+			cursor += 3;
 		};
 
 		for(let j = 0; j < per; j++) {
@@ -553,41 +608,13 @@
 				vertex(column * cells + i * step, row * cells + j * step, 0);
 		}
 
-		for(let j = 0; j < per - 1; j++) {
-
-			for(let i = 0; i < per - 1; i++) {
-
-				let a = j * per + i;
-				let b = a + 1;
-				let c = a + per;
-				let d = c + 1;
-
-				indices.push(a, b, c, b, d, c);
-			}
-		}
-
-		const edge = (index, next) => {
-
-			let start = positions.length / 3;
+		const edge = index => {
 
 			for(let k = 0; k < per; k++) {
 
 				let at = index(k);
-				let i = column * cells + (at % per) * step;
-				let j = row * cells + Math.floor(at / per) * step;
 
-				vertex(i, j, skirt);
-			}
-
-			for(let k = 0; k < per - 1; k++) {
-
-				let top = index(k);
-				let topNext = index(k + 1);
-
-				indices.push(
-					top, topNext, start + k,
-					topNext, start + k + 1, start + k
-				);
+				vertex(column * cells + (at % per) * step, row * cells + Math.floor(at / per) * step, skirt);
 			}
 		};
 
@@ -596,7 +623,7 @@
 		edge(k => k * per);                 // west
 		edge(k => k * per + per - 1);       // east
 
-		return { positions, normals, indices };
+		return { positions, normals, indices: chunkIndices(per) };
 	};
 
 	const terrain = {
@@ -978,6 +1005,15 @@
 
 	const RECORD = 5; // x, y, z, yaw, scale
 
+	/* worked in, never kept: what a chunk is made with */
+	const { Matrix, Quaternion, Vector3, Axis } = BABYLON;
+
+	const scratch = {
+		scale: new Vector3(), position: new Vector3(), axis: new Vector3(),
+		rotation: new Quaternion(), lean: new Quaternion(),
+		placed: new Matrix(), out: new Matrix()
+	};
+
 	/*
 
 		Wind. A scatter whose data has `sway` ({ amount, speed, scale }, in metres,
@@ -1355,7 +1391,7 @@
 
 			let started = now();
 			let built = 0;
-			let budget = object.frame < 60 ? 24 : 9;
+			let budget = object.frame < 60 ? 24 : 4;
 
 			for(const entry of pending) {
 
@@ -1373,6 +1409,74 @@
 
 				let model = object.models[wanted];
 				let shadow = instance.data.shadow?.cast === true;
+
+					/*
+
+					Where each instance stands, as a matrix, for this chunk: made when the
+					first part wants it. With `align` (0 to 1) an instance is also leaned
+					to the ground it is on, that far from upright, so that something wide
+					and flat at its foot (grass) lies on a slope and does not pass through
+					it. Nothing here allocates: it runs for every instance of every chunk
+					that is made.
+
+				*/
+				let placedAll = null;
+
+				const placedOf = () => {
+
+					if(placedAll != null)
+						return placedAll;
+
+					placedAll = new Float32Array(bucket.count * 16);
+
+					let align = instance.data.align > 0 ? Math.min(1, instance.data.align) : 0;
+
+					for(let index = 0; index < bucket.count; index++) {
+
+						let record = index * RECORD;
+						let size = bucket.array[record + 4];
+						let x = bucket.array[record] + origin.x;
+						let y = bucket.array[record + 1] + origin.y;
+						let z = bucket.array[record + 2] + origin.z;
+
+						scratch.scale.set(size, size, size);
+						scratch.position.set(x, y, z);
+						Quaternion.RotationAxisToRef(Axis.Y, bucket.array[record + 3], scratch.rotation);
+
+						if(align > 0) {
+
+							let ground = ace.adapter.groundAt(context, x, z, null, true);
+
+							if(ground != null) {
+
+								/* the normal, only part of the way from upright: align of the way */
+								let nx = ground.normal[0] * align, nz = ground.normal[2] * align;
+								let ny = ground.normal[1] * align + (1 - align);
+								let length = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+
+								nx /= length; ny /= length; nz /= length;
+
+								if(ny < 0.9999) {
+
+									/* the turn that takes up to the normal: about the axis up x normal, by the angle between them */
+									scratch.axis.set(nz, 0, -nx);
+									let axis = Math.sqrt(nz * nz + nx * nx) || 1;
+
+									scratch.axis.scaleInPlace(1 / axis);
+									Quaternion.RotationAxisToRef(scratch.axis, Math.acos(Math.min(1, ny)), scratch.lean);
+
+									/* the instance is turned about its own up first, and then leaned */
+									scratch.lean.multiplyToRef(scratch.rotation, scratch.rotation);
+								}
+							}
+						}
+
+						Matrix.ComposeToRef(scratch.scale, scratch.rotation, scratch.position, scratch.placed);
+						scratch.placed.copyToArray(placedAll, index * 16);
+					}
+
+					return placedAll;
+				};
 
 				model.parts.forEach(part => {
 
@@ -1429,22 +1533,11 @@
 
 					for(let index = 0; index < bucket.count; index++) {
 
+						/* (the matrices of the places are made once for the chunk, whatever the number of parts the model has) */
 						let record = index * RECORD;
-						let size = bucket.array[record + 4];
-
-						let placed = BABYLON.Matrix.Compose(
-							new BABYLON.Vector3(size, size, size),
-							BABYLON.Quaternion.RotationAxis(
-								BABYLON.Axis.Y, bucket.array[record + 3]
-							),
-							new BABYLON.Vector3(
-								bucket.array[record] + origin.x,
-								bucket.array[record + 1] + origin.y,
-								bucket.array[record + 2] + origin.z
-							)
-						);
-
-						part.relative.multiply(placed).copyToArray(matrices, index * 16);
+						Matrix.FromArrayToRef(placedOf(), index * 16, scratch.placed);
+						part.relative.multiplyToRef(scratch.placed, scratch.out);
+						scratch.out.copyToArray(matrices, index * 16);
 					}
 
 					mesh.thinInstanceSetBuffer("matrix", matrices, 16, true);
@@ -1500,6 +1593,119 @@
 	*/
 	/*
 
+		A surface is not drawn until the shader it is drawn with has been built,
+		and building one stops everything for as long as it takes (a few tenths of a
+		second, for the larger of them), at the moment the surface first comes into
+		view: a flight over new ground, a monster coming near, a door opened. So
+		that nothing waits for that, every material in the scene, with the meshes
+		it is on, is built beforehand: here, a few at a time and not for longer
+		than `limit` milliseconds, while the cover is still up. What loads later
+		(a model, a texture) is loaded as it always was; only the building of its
+		shaders is already done, when it is of a kind that has been seen.
+
+	*/
+	ace.adapter.warmUp = async (context, limit) => {
+
+		let scene = context.meta.scene;
+
+		if(scene == null)
+			return 0;
+
+		/*
+
+			What a scatter's models are drawn with is not the same shader as a
+			model drawn once: it is made for many copies placed by a buffer of
+			matrices, with the wind or the ground's own paint if the scatter has
+			them. So the materials of the scatter's models are given those, and are
+			built as they will be used, with a place in the buffer, before the
+			first chunk of them is drawn.
+
+		*/
+		let thin = new Set();
+
+		Object.keys(context.instances).forEach(id => {
+
+			let instance = context.instances[id];
+
+			if(instance.type !== "scatter" || instance.object == null || !Array.isArray(instance.object.models))
+				return;
+
+			instance.object.models.forEach(model => (model.parts || []).forEach(part => {
+
+				let material = part.mesh.material;
+
+				thin.add(part.mesh);
+
+				if(material == null)
+					return;
+
+				if(isObject(instance.data.sway))
+					swayed(material, instance.data.sway);
+
+				if(isObject(instance.data.skin))
+					skinned(material, instance.data.skin, scene);
+
+				if(instance.data.lit === "up" && "twoSidedLighting" in material)
+					material.twoSidedLighting = false;
+			}));
+		});
+
+		let seen = new Map();
+
+		scene.meshes.forEach(mesh => {
+
+			let materials = mesh.material == null ? [] :
+				(Array.isArray(mesh.material.subMaterials) ? mesh.material.subMaterials : [mesh.material]);
+
+			materials.forEach(material => {
+
+				if(material != null && !seen.has(material) && typeof material.forceCompilationAsync === "function")
+					seen.set(material, mesh);
+			});
+		});
+
+		let jobs = Array.from(seen.entries());
+		let end = (root.performance != null ? root.performance.now() : Date.now()) + limit;
+		let done = 0;
+
+		const run = async ([material, mesh]) => {
+
+			let probe = null;
+
+			try {
+
+				/* (a stand-in with a place in the buffer, for the model that is drawn in chunks: the model itself is left as it is, since it is what the chunks are copied from) */
+				if(thin.has(mesh) && !mesh.hasThinInstances) {
+
+					probe = mesh.clone(mesh.name + ".warm", null);
+					probe.makeGeometryUnique();
+					probe.thinInstanceSetBuffer("matrix", new Float32Array(BABYLON.Matrix.Identity().toArray()), 16, true);
+				}
+
+				let target = probe != null ? probe : mesh;
+
+				await material.forceCompilationAsync(target, {
+					useInstances: target.hasThinInstances === true || (target.instances != null && target.instances.length > 0)
+				});
+
+				done++;
+
+			} catch(error) { }
+
+			if(probe != null) {
+
+				try { probe.dispose(); } catch(error) { }
+			}
+		};
+
+		for(let index = 0; index < jobs.length && (root.performance != null ? root.performance.now() : Date.now()) < end; index += 6)
+			await Promise.all(jobs.slice(index, index + 6).map(run));
+
+		return done;
+	};
+
+	/*
+
 		How high the terrain is at a point, and which way it faces there, read
 		from the height grid itself. A ray that points straight down at the
 		ground is answered from this: testing it against the triangles of the
@@ -1507,7 +1713,7 @@
 		to the ground asks dozens of times a frame.
 
 	*/
-	ace.adapter.groundAt = (context, x, z, allowed) => {
+	ace.adapter.groundAt = (context, x, z, allowed, light) => {
 
 		let list = context.meta.terrains;
 
@@ -1553,7 +1759,7 @@
 			return {
 				y,
 				normal: [-dx / length, 1 / length, -dz / length],
-				target: JSON.parse(entry.key)
+				target: light === true ? null : JSON.parse(entry.key)
 			};
 		}
 
@@ -3072,7 +3278,7 @@
 			const minimum = (cover.minimum != null ? cover.minimum : 3) * 1000;
 			const timeout = (cover.timeout != null ? cover.timeout : 60) * 1000;
 
-			let quiet = 0;
+			let quiet = 0, warming = 0;      // (0 not begun, 1 under way, 2 done)
 
 			const timer = root.setInterval(() => {
 
@@ -3108,6 +3314,22 @@
 
 				if(!status.textContent.startsWith("problem"))
 					status.textContent = ready ? (cover.ready || "") : (cover.status || "") + (cover.status ? "  " : "") + done + " of " + total;
+
+				if(quiet >= 8 && root.performance.now() - started > minimum && warming < 2 && root.performance.now() - started < timeout) {
+
+					/* the world is made; its shaders are built before the cover goes (for no more than a few seconds) */
+					if(warming === 0) {
+
+						warming = 1;
+						status.textContent = "";
+
+						let limit = cover.warm != null ? cover.warm * 1000 : 6000;
+
+						ace.adapter.warmUp(context, limit).then(() => { warming = 2; }, () => { warming = 2; });
+					}
+
+					return;
+				}
 
 				if((quiet >= 8 && root.performance.now() - started > minimum) || root.performance.now() - started > timeout) {
 
