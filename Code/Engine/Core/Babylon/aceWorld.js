@@ -2967,6 +2967,10 @@
 		if(boot.title && root.document != null)
 			root.document.title = boot.title;
 
+		/* `?strict=1`: scripts that take the document as a structure are held to not changing it (§2.4.5); for finding the fault, and slow */
+		if(params.get("strict") === "1")
+			ace.strict = true;
+
 		/* the lighter picture, made by changing what is about to be run */
 		if(params.get("post") === "0" && isObject(data.post))
 			delete data.post.finish;

@@ -643,6 +643,9 @@ Code, from `content` or `source`. See §2.4.
 | language | string | "js" | |
 | mode | string | "blunt" | "blunt" or "agnostic" |
 | output | string | "patch" | "patch" or "override" |
+| input | string | "string" | "string" (the document as text: the form every language has) or "object" (§2.4.5, for the languages that can take one) |
+| strict | boolean | false | With `input: "object"`: the script is held to not changing the document it is given (§2.4.5) |
+| helper | boolean | false | A helper is not run: its code goes before that of every other script of its language (§2.4.6) |
 | phase | string | "update" | "start", "update", or "step" (fixed timestep) |
 | order | number | 0 | Execution priority; lower runs first |
 | enabled | boolean | true | |
@@ -1266,6 +1269,54 @@ frame. A thrown error does not halt the frame or other scripts.
 `mode: "agnostic"` is reserved for the non-blunt form of OQL agnostic scripts, in which the
 function returns an OQL script that executes against the document as a DMDB, and receives the
 result as a dynamic list on its next execution. It is not yet specified here.
+
+### 2.4.5 - Object Input
+
+`input: "string"` (the default) is the form of §2.4.1, and every language has it. A language whose
+calls can be made with a structure may also take `input: "object"`: the script's first parameter is
+the document itself, and its second the script's path, as a list, and not as text. The script must
+not change the document it is given; it answers with a patch (or, for `output: "override"`, a whole
+document) as a structure, or as text as before. A language that cannot take one gives `state.error`
+("unsupported input") for a script that asks, and the script does not run. A document that uses
+only strings runs as it always has.
+
+The document is not turned to text for such a script, nor parsed by it, so the cost of a script no
+longer grows with the size of the document it does not read.
+
+A script that changes the document it was given is in error, and what follows from it is undefined:
+it may change the document at once, behind the engine's back, which then does not know that it has
+changed. An engine may check for it, and the check is not part of the standard's meaning: a script
+with `strict: true` (or any such script, where the engine has a way of asking for it) is run
+against a copy that cannot be written to, in a form of the language that refuses a write, if there
+is one; a write is then an error of that script (§2.4.3), recorded in `state.error`, its patch is
+discarded, and the scripts after it run. Making the copy costs as much as the document is large,
+every time, so it is for finding the fault, and not for leaving on.
+
+### 2.4.6 - Helper Scripts
+
+A script with `helper: true` is not run. Its code is placed before the code of every other script of
+the same language, in the order of the helpers (§2.3.13), as one body, so that what a helper
+declares (functions, constants) is in scope for the scripts after it, and each script is its own
+scope: names declared in one script are not seen by another. Helpers hold what scripts share
+(utilities for reading and patching the document, tables), once, and not once in every script.
+
+### 2.4.7 - Script Merging
+
+The scripts of a frame are executed *as if* each were run alone, in the order of §2.4.3, with the
+document serialised for it, its answer parsed, and the patch applied, all before the next. What an
+engine does to make that cheaper is its own, so long as no script can tell:
+
+- The document is serialised once for the scripts that follow one another and change nothing, or
+  not at all for those that take objects (§2.4.5), and again after a script that has changed it.
+- The document is resolved again (§2.2) only when a script's patch could have changed a script that
+  has still to run: its existence, its code, its `enabled`, `order`, `input` or other data, its
+  tags, or what a package says of itself that its contents inherit. A patch that changes the data
+  of things that are not scripts does not, and the resolution is made once, after the last.
+- A script that has compiled is kept while its code, and that of the helpers before it, has not
+  changed.
+
+A script that is added, or whose code changes, during a frame runs, in its new form, from the next.
+A script that throws has its error recorded as itself (§2.4.3) and the scripts after it run.
 
 ## 2.5 - The Reserved Entity
 

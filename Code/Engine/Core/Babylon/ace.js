@@ -87,6 +87,28 @@
 
 		/*
 
+			The languages whose scripts may be given the document itself, and not
+			its text, with `input: "object"` (§2.4.5). Any language may be added to
+			the registry above; it is only added here if a call can be made to it
+			with a structure.
+
+		*/
+		objects: { js: true },
+
+		/*
+
+			A check, not a mode: with `ace.strict` true (or `strict: true` in a script's
+			data) a script that takes the document as a structure is given a frozen copy
+			of it, and, in a language that has the notion, is held to strict rules, so
+			that a script which changes what it was given fails (§2.4.5) and its error
+			is recorded. A copy of the document is made and frozen every time, so this
+			is for finding the fault, and not for leaving on.
+
+		*/
+		strict: false,
+
+		/*
+
 			Optional resolver for string package references (APInt 2.1.2).
 			Signature: (location) -> Promise<packageObject>. Absent by default;
 			documents using string references without one are reported as errors
@@ -206,6 +228,23 @@
 			});
 
 			return target;
+		},
+
+		/* A copy of a document that nothing can write to, all the way down. */
+		frozen: value => {
+
+			const freeze = item => {
+
+				if(item !== null && typeof item === "object" && !Object.isFrozen(item)) {
+
+					Object.keys(item).forEach(key => freeze(item[key]));
+					Object.freeze(item);
+				}
+
+				return item;
+			};
+
+			return freeze(JSON.parse(JSON.stringify(value)));
 		},
 
 		// ------------------------------------------------ document resolution
@@ -589,6 +628,111 @@
 					a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 			});
 
+			/*
+
+				The document is turned to text when a script is to be given it and has
+				not been since it last changed, and not for every script of the frame:
+				a script that changes nothing leaves the text as it was, and one that
+				takes the document as a structure (`input: "object"`) is given no text
+				at all (§2.4.5).
+
+			*/
+			let serial = null;
+			const serialize = () => serial != null ? serial : (serial = JSON.stringify(context.data));
+
+			/* Helpers (`helper: true`, §2.4.6) are not run: their code is put before that of every other script of their language, in their order. */
+			let helperMemo = { };
+			const helpersOf = language => helperMemo[language] != null ? helperMemo[language] : (helperMemo[language] = context.resolved.components.filter(record =>
+				record.type === "script" && !record.reserved && record.data.helper === true &&
+				record.data.enabled !== false &&
+				(record.data.language != null ? record.data.language : "js").toLowerCase() === language &&
+				typeof record.element.content === "string"
+			).sort((a, b) => {
+
+				let order = (a.data.order != null ? a.data.order : 0) -
+					(b.data.order != null ? b.data.order : 0);
+
+				return order !== 0 ? order :
+					a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+			}).map(record => record.element.content));
+
+			scripts = scripts.filter(record => record.data.helper !== true);
+
+			/*
+
+				After a script's patch the document is walked again for what is in it,
+				because the patch may have added, removed, switched off or changed a
+				script that is still to run. When it plainly has not (it touched only the
+				data of things that are not scripts) the walk waits until it is wanted:
+				after the last script, once, and not between each pair of them.
+
+			*/
+			let stale = false;
+
+			const touchesScripts = (patch, at) => {
+
+				if(!isObject(patch))
+					return true;
+
+				if(!isObject(at))
+					at = { };
+
+				return Object.keys(patch).some(key => {
+
+					let value = patch[key];
+
+					if(key === "properties") {
+
+						/* (what a package says of itself, bar `meta`, is inherited by what is in it, scripts among it) */
+						return !isObject(value) || Object.keys(value).some(name => name !== "meta");
+					}
+
+					if(key === "utilities") {
+
+						if(!isObject(value))
+							return true;
+
+						return Object.keys(value).some(name => {
+
+							let utility = value[name];
+							let existing = isObject(at.utilities) ? at.utilities[name] : null;
+
+							if(utility === null || !isObject(utility))
+								return !isObject(existing) || !isObject(existing.properties) ||
+									!Array.isArray(existing.properties.tags) || existing.properties.tags[0] === "script";
+
+							/* a change of tags, or of a script's code, source or data, is a change to a script */
+							let tags = isObject(utility.properties) && Array.isArray(utility.properties.tags) ? utility.properties.tags :
+								(isObject(existing) && isObject(existing.properties) && Array.isArray(existing.properties.tags) ? existing.properties.tags : null);
+
+							if(isObject(utility.properties) && utility.properties.tags !== undefined)
+								return true;
+
+							return tags == null || tags[0] === "script";
+						});
+					}
+
+					if(key === "packages") {
+
+						if(!isObject(value))
+							return true;
+
+						return Object.keys(value).some(name => {
+
+							let child = value[name];
+
+							if(!isObject(child))
+								return true;
+
+							return touchesScripts(child, isObject(at.packages) ? at.packages[name] : null);
+						});
+					}
+
+					/* anything else at a package (a field this does not know) is not taken to be harmless */
+					return true;
+				});
+			};
+
 			scripts.forEach(record => {
 
 				let id = ace.identity(record);
@@ -612,8 +756,17 @@
 				record = current;
 
 				let compiled = context.scripts[id];
+				let language0 = (record.data.language != null ? record.data.language : "js").toLowerCase();
+				let helpers = helpersOf(language0);
+				let text = helpers.length > 0 && typeof record.element.content === "string" ?
+					helpers.join("\n") + "\n" + record.element.content : record.element.content;
+				let held = (record.data.strict === true || ace.strict === true) &&
+					String(record.data.input).toLowerCase() === "object" && language0 === "js" && typeof text === "string";
 
-				if(compiled == null || compiled.source !== record.element.content) {
+				if(held)
+					text = '"use strict";\n' + text;
+
+				if(compiled == null || compiled.source !== text) {
 
 					let language = (
 						record.data.language != null ? record.data.language : "js"
@@ -644,9 +797,9 @@
 					try {
 
 						compiled = {
-							source: record.element.content,
-							fn: compiler(record.element.content),
-							runs: 0
+							source: text,
+							fn: compiler(text),
+							runs: compiled != null ? compiled.runs : 0
 						};
 
 					} catch(error) {
@@ -677,12 +830,24 @@
 				let started = Date.now();
 				let output;
 
+				let input = (
+					record.data.input != null ? record.data.input : "string"
+				).toLowerCase();
+
+				if(input !== "string" && !(input === "object" && ace.objects[language0] === true)) {
+
+					ace.setState(context, record, {
+						error: "unsupported input for language " + language0 + ": " + input
+					});
+
+					return;
+				}
+
 				try {
 
-					output = compiled.fn(
-						JSON.stringify(context.data),
-						JSON.stringify(record.path)
-					);
+					output = input === "object" ?
+						compiled.fn(held ? ace.frozen(context.data) : context.data, record.path) :
+						compiled.fn(serialize(), JSON.stringify(record.path));
 
 				} catch(error) {
 
@@ -710,7 +875,8 @@
 
 				try {
 
-					parsed = JSON.parse(output);
+					/* (a script that takes the document as a structure may give its answer as one, too) */
+					parsed = typeof output === "object" ? output : JSON.parse(output);
 
 				} catch(error) {
 
@@ -730,9 +896,20 @@
 				else
 					ace.merge(context.data, parsed);
 
-				/* The document changed underneath us; re-resolve for the next script. */
-				context.resolved = ace.collect(context, context.data);
+				serial = null;
+
+				/* The document changed underneath us; re-resolve for the next script, unless the change cannot be to one. */
+				if(outputMode === "override" || touchesScripts(parsed, context.data)) {
+
+					context.resolved = ace.collect(context, context.data);
+					stale = false;
+
+				} else
+					stale = true;
 			});
+
+			if(stale)
+				context.resolved = ace.collect(context, context.data);
 		},
 
 		// -------------------------------------------------------- reconciler
