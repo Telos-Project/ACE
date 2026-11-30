@@ -890,6 +890,10 @@
 					chunk.mesh.receiveShadows = false;
 					chunk.mesh.alphaIndex = 1;      // translucent, it is drawn before the sea (which is 5) and after what is behind it
 
+					/* Ground does not move: its place is worked out once, and not again every frame for every piece of it. */
+					object.node.computeWorldMatrix(true);
+					chunk.mesh.freezeWorldMatrix();
+
 					H.own(chunk.mesh, instance.entityKey);
 				}
 
@@ -1445,6 +1449,10 @@
 
 					mesh.thinInstanceSetBuffer("matrix", matrices, 16, true);
 					mesh.thinInstanceRefreshBoundingInfo(true);
+
+					/* a chunk of plants is still: no world matrix to work out, and no bounds to follow, each frame */
+					mesh.freezeWorldMatrix();
+					mesh.doNotSyncBoundingInfo = true;
 
 					if(shadow)
 						H.shadowCaster?.(context, mesh);

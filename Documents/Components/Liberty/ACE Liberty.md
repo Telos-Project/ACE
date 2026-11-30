@@ -609,6 +609,7 @@ Playback of named clips supplied by a mesh in the same entity, or by `source`.
 | autoplay | boolean | false | Play the selected clip whenever it is selected or changed |
 | blend | number | 0 | Seconds over which a change of `clip` is mixed rather than switched; see below |
 | weight | number | 1 | Blend weight when several animation components are active |
+| range | number | 600 | Metres. The clip is paused while the entity is switched off, behind the viewer or farther than this from it, and goes on from where it was when it is seen again |
 | range | vec2 | — | Sub-range of the clip, in seconds |
 | play | boolean | — | *Consumable.* |
 | stop | boolean | — | *Consumable.* |
@@ -674,6 +675,7 @@ result is written.
 | tags | string[] | — | Restrict the answer to entities carrying any of these tags (§2.2.1); omit to accept anything |
 | limit | integer | 1 | Maximum hits to return; 0 for unlimited |
 | continuous | boolean | false | Answer every frame rather than once |
+| every | integer | 1 | With `continuous`: answer only every this many frames, each query on a frame of its own, and not at once when its aim is changed. For probes that need not be as fresh as the frame |
 | surfaces | string | — | `"all"`: a ray aimed straight down at a terrain also tests the other ground meshes (a roof, a floor, a bridge), and the higher surface that is nearer the ray's start wins. Without it such a ray is answered from the terrain alone, which is much cheaper. Starting the ray just above a head, with `"all"`, finds the floor under a roof and not the roof |
 | under | boolean | false | A ray aimed straight down at a terrain that starts *below* the ground normally finds nothing, since the ground is behind it. With `under` it answers with the ground above it, at a negative `distance`, so a body that has ended up inside a slope can still be told where the surface is |
 
@@ -966,7 +968,7 @@ Particles are drawn after everything of the world, translucent surfaces included
 
 ### 2.3.21 - Post-processing
 
-`world.post.finish` is `{ bloom: { threshold, weight, kernel, scale }, fxaa, grade: { exposure, saturation, contrast, shadows, highlights, vignette, sharpen } }`: a glow round anything much brighter than its surroundings and smoothed edges, then one grading pass (a filmic tone curve in linear light, cool shadows and warm highlights as RGB multipliers, a vignette, a sharpen, and a little grain). It applies to the active camera. It is not applied while a camera is presenting in an immersive session. `fog`, `post`, `finish` and `sky` take effect in place when they alone change, so a document may change them every frame.
+`world.post.finish` is `{ bloom: { threshold, weight, kernel, scale }, fxaa, msaa, grade: { exposure, saturation, contrast, shadows, highlights, vignette, sharpen } }`: a glow round anything much brighter than its surroundings and smoothed edges (`fxaa` is a filter over the finished picture; `msaa`, a number of samples a pixel, or `true` for 4, smooths the edges of everything as it is drawn, and is not taken on a screen of 1.5 or more pixels to a CSS pixel, where the edges are fine enough already), then one grading pass (a filmic tone curve in linear light, cool shadows and warm highlights as RGB multipliers, a vignette, a sharpen, and a little grain). It applies to the active camera. It is not applied while a camera is presenting in an immersive session. `fog`, `post`, `finish` and `sky` take effect in place when they alone change, so a document may change them every frame.
 
 ### 2.3.22 - speech
 

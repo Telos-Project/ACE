@@ -626,6 +626,24 @@
 			pipeline.imageProcessingEnabled = false;
 			pipeline.fxaaEnabled = spec.fxaa === true;
 
+			/*
+
+				The picture is drawn into a texture before it is finished, where the
+				screen's own smoothing of edges does not reach. `msaa` (samples a
+				pixel, 4 if it is only `true`) smooths the edges of everything as it
+				is drawn; the filter then takes what is left (a thin cutout of leaves,
+				a bright line). On a screen of many pixels to the inch (a pixel ratio
+				of 1.5 or more) the edges are fine enough already, and the samples are
+				not taken.
+
+			*/
+			let ratio = root.devicePixelRatio != null ? root.devicePixelRatio : 1;
+
+			if(spec.msaa != null && spec.msaa !== false && ratio < 1.5) {
+
+				try { pipeline.samples = typeof spec.msaa === "number" ? spec.msaa : 4; } catch(error) { }
+			}
+
 			if(isObject(spec.bloom)) {
 
 				pipeline.bloomEnabled = true;
@@ -2914,6 +2932,10 @@
 
 				meshes.forEach(target => {
 
+					/* the glint of a bright point on a surface that is finer than a pixel is smoothed where it is lit */
+					if(target.material != null && "enableSpecularAntiAliasing" in target.material)
+						target.material.enableSpecularAntiAliasing = true;
+
 					if(target.receiveShadows !== undefined) {
 
 						target.receiveShadows =
@@ -3918,6 +3940,7 @@
 				}
 
 				object.group = group;
+				object.slept = false;
 
 				group.speedRatio = instance.data.speed != null ?
 					instance.data.speed : 1;
@@ -4004,11 +4027,55 @@
 					}
 				}
 
+				/*
+
+					A figure that cannot be seen is not animated: one that is switched
+					off, behind the viewer, or farther than `range` metres (default 600)
+					is paused, and goes on from where it was when it is seen again. A
+					scene of thirty animated creatures was spending a tenth of its frame
+					on bones that nobody was looking at. Looked at every eighth frame,
+					each entity on a frame of its own.
+
+				*/
+				if(group.isPlaying === true || instance.object.slept === true) {
+
+					let key = instance.entityKey != null ? String(instance.entityKey) : "";
+					let seed = 0;
+
+					for(let index = 0; index < key.length; index++)
+						seed = (seed + key.charCodeAt(index)) | 0;
+
+					let camera = context.meta.scene.activeCamera;
+					let node = context.meta.nodes != null ? context.meta.nodes[instance.entityKey] : null;
+
+					if(camera != null && node != null && (context.frame + seed) % 8 === 0) {
+
+						let eye = camera.globalPosition;
+						let at = node.getAbsolutePosition();
+						let dx = at.x - eye.x, dy = at.y - eye.y, dz = at.z - eye.z;
+						let range = instance.data.range != null ? instance.data.range : 600;
+						let ahead = camera.getForwardRay != null ? camera.getForwardRay(1).direction : null;
+						let behind = ahead != null && dx * ahead.x + dy * ahead.y + dz * ahead.z < -30;
+						let unseen = !node.isEnabled(true) || behind || dx * dx + dy * dy + dz * dz > range * range;
+
+						if(unseen && instance.object.slept !== true) {
+
+							instance.object.slept = true;
+							group.pause();
+
+						} else if(!unseen && instance.object.slept === true) {
+
+							instance.object.slept = false;
+							group.play(instance.data.loop !== false);
+						}
+					}
+				}
+
 				ace.setState(context, instance.record, {
-					playing: group.isPlaying === true,
+					playing: group.isPlaying === true || instance.object.slept === true,
 					time: group.animatables?.[0]?.masterFrame,
 					duration: group.to - group.from,
-					finished: group.isPlaying !== true &&
+					finished: group.isPlaying !== true && instance.object.slept !== true &&
 						instance.data.loop === false
 				});
 			},
@@ -4036,13 +4103,40 @@
 
 			onChange: (context, instance) => {
 
+				/* a probe that is asked again only every few frames is asked again on its own frame, not each time it is aimed anew */
+				if(instance.data.continuous === true && instance.data.every > 1)
+					return;
+
 				operators[12].run(context, instance);
 			},
 
 			onUpdate: (context, instance) => {
 
-				if(instance.data.continuous === true)
-					operators[12].run(context, instance);
+				if(instance.data.continuous !== true)
+					return;
+
+				/*
+
+					`every` (a number of frames, 1 if it is not given): a probe that need
+					not be as fresh as the frame asks again only that often, each on a
+					frame of its own.
+
+				*/
+				let every = instance.data.every > 1 ? instance.data.every : 1;
+
+				if(every > 1) {
+
+					let key = String(instance.entityKey) + String(instance.record != null ? instance.record.key : "");
+					let seed = 0;
+
+					for(let index = 0; index < key.length; index++)
+						seed = (seed + key.charCodeAt(index)) | 0;
+
+					if((context.frame + seed) % every !== 0)
+						return;
+				}
+
+				operators[12].run(context, instance);
 			},
 
 			run: (context, instance) => {
@@ -5308,13 +5402,47 @@
 					Queries and bounds must still be correct in that case.
 
 				*/
-				if(node.getChildMeshes != null &&
+				/*
+
+					Far from the viewer (over 300 m), a model that is moving is left for
+					the render pass to place: it is not asked of by anything near it, and a
+					scene of moving creatures was spending a sixth of its frame placing
+					every part of ones that were specks on the horizon.
+
+				*/
+				let remote = false;
+
+				if(previous !== signature && context.meta.canvas != null && context.meta.scene != null && context.meta.scene.activeCamera != null) {
+
+					let eye = context.meta.scene.activeCamera.globalPosition, at = node.absolutePosition;
+					let dx = at.x - eye.x, dy = at.y - eye.y, dz = at.z - eye.z;
+
+					remote = dx * dx + dy * dy + dz * dz > 90000;
+				}
+
+				if(node.getChildMeshes != null && !remote &&
 					(previous !== signature || context.meta.canvas == null)) {
 
 					node.getChildMeshes().forEach(
 						mesh => mesh.computeWorldMatrix(true)
 					);
 				}
+
+				/*
+
+					What the document is told of where it is is only made again when its
+					world matrix has been (Babylon counts each making of one), which, for
+					the great number of things that stand still, is never.
+
+				*/
+				let matrix = node.getWorldMatrix != null ? node.getWorldMatrix() : null;
+				let flag = matrix != null && matrix.updateFlag != null ? matrix.updateFlag : null;
+				let told = context.meta.told != null ? context.meta.told : (context.meta.told = { });
+
+				if(flag != null && told[record.key] === flag && context.state[ace.identity(record)] != null && context.state[ace.identity(record)].position != null)
+					return;
+
+				told[record.key] = flag;
 
 				let world = { position: node.absolutePosition };
 

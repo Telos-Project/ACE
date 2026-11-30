@@ -545,12 +545,18 @@
 				state and must persist.
 
 			*/
+			/* (the bodies are found once, and not by a search of every component for every entity) */
+			let bodies = new Map();
+
+			context.resolved.components.forEach(component => {
+
+				if(component.type === "body" && !bodies.has(component.entityKey))
+					bodies.set(component.entityKey, component);
+			});
+
 			context.resolved.entities.forEach(record => {
 
-				let body = context.resolved.components.find(component =>
-					component.type === "body" &&
-					component.entityKey === record.key
-				);
+				let body = bodies.get(record.key);
 
 				if(body == null)
 					return;
@@ -594,7 +600,7 @@
 
 				*/
 				let current = context.resolved.components.find(
-					candidate => ace.identity(candidate) === id
+					candidate => candidate.type === "script" && ace.identity(candidate) === id
 				);
 
 				if(current == null || current.type !== "script" ||
