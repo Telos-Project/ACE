@@ -335,7 +335,7 @@
 			// steep ground is rock whatever the splat map says
 			float steep = smoothstep(0.24, 0.46, 1.0 - N.y);
 			float wRock = clamp(max(sp.r, steep), 0.0, 1.0);
-			float wSnow = sp.b * (1.0 - smoothstep(0.80, 0.96, 1.0 - N.y));
+			float wSnow = sp.b;      // (what the splat map says, whatever the slope: steep faces between ledges are not bare)
 			float wSand = sp.g * (1.0 - steep);
 			wRock *= 1.0 - wSnow;
 			float wDirt = sp.a * (1.0 - steep);
