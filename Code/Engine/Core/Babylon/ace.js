@@ -262,22 +262,56 @@
 			let entities = [];
 			let errors = [];
 
-			const inherit = (parent, own) => {
+			/*
 
-				let result = Object.assign({ }, parent);
+				A path's key is JSON.stringify of the path (see pathKey): made here a
+				piece at a time, from the key of the path above, which is much less
+				work than writing every path out in full (an entity, each of its
+				components and each of the parents of each component all want one,
+				a document has thousands, and this runs twice a frame). The pieces
+				of a key are the same strings as JSON.stringify gives.
 
-				Object.keys(own != null ? own : { }).forEach(key => {
+			*/
+			const quoted = new Map();
+			const quote = text => {
 
-					if(key === "meta")
-						return;
+				let piece = quoted.get(text);
 
-					result[key] = own[key];
-				});
+				if(piece === undefined) {
 
-				return result;
+					piece = JSON.stringify(text);
+					quoted.set(text, piece);
+				}
+
+				return piece;
 			};
 
-			const walk = (pkg, path, inherited, reserved) => {
+			/* an entity's key to the key of the entity above it (none, for the top ones) */
+			const parents = new Map();
+
+			const inherit = (parent, own) => {
+
+				if(own == null)
+					return parent;
+
+				let result = null;
+
+				for(const key in own) {
+
+					if(key === "meta")
+						continue;
+
+					/* (a copy only when there is something to add: most packages say nothing but their `meta`) */
+					if(result === null)
+						result = Object.assign({ }, parent);
+
+					result[key] = own[key];
+				}
+
+				return result === null ? parent : result;
+			};
+
+			const walk = (pkg, path, inherited, reserved, inner, parentKey) => {
 
 				if(typeof pkg === "string") {
 
@@ -310,12 +344,17 @@
 				let meta = isObject(pkg.properties?.meta) ?
 					pkg.properties.meta : { };
 
+				let key = "[" + inner + "]";
+				let ownKeyOf = key;
+
 				if(path.length > 0) {
+
+					parents.set(key, parentKey);
 
 					entities.push({
 						kind: "entity",
 						path,
-						key: ace.pathKey(path),
+						key,
 						id: Array.isArray(meta.id) ? meta.id[0] : meta.id,
 						element: pkg,
 						meta,
@@ -334,6 +373,7 @@
 					if(!isObject(utility))
 						return;
 
+					let ownKey = "[" + inner + "]";
 					let uprops = inherit(props, utility.properties);
 					let tags = Array.isArray(uprops.tags) ? uprops.tags : null;
 
@@ -356,10 +396,10 @@
 						kind: "component",
 						type,
 						path: path.concat([key]),
-						key: ace.pathKey(path.concat([key])),
+						key: "[" + (inner.length > 0 ? inner + "," : "") + quote(key) + "]",
 						id: Array.isArray(uprops.id) ? uprops.id[0] : uprops.id,
 						entity: path,
-						entityKey: ace.pathKey(path),
+						entityKey: ownKey,
 						element: utility,
 						properties: uprops,
 						tags,
@@ -376,12 +416,14 @@
 						pkg.packages[key],
 						path.concat([key]),
 						props,
-						reserved || (path.length === 0 && key === RESERVED)
+						reserved || (path.length === 0 && key === RESERVED),
+						inner.length > 0 ? inner + "," + quote(key) : quote(key),
+						path.length > 0 ? ownKeyOf : null
 					);
 				});
 			};
 
-			walk(doc, [], { }, false);
+			walk(doc, [], { }, false, "", null);
 
 			/*
 
@@ -396,10 +438,9 @@
 
 			components.forEach(record => {
 
-				let path = record.entity;
-
-				for(let depth = path.length; depth > 0; depth--)
-					scene[ace.pathKey(path.slice(0, depth))] = true;
+				/* up from the component's entity, through the entities above it, until one already known (the root is not one of them) */
+				for(let up = record.entityKey; up != null && parents.has(up) && scene[up] !== true; up = parents.get(up))
+					scene[up] = true;
 			});
 
 			entities.forEach(record => {
@@ -733,6 +774,83 @@
 				});
 			};
 
+			/*
+
+				Does a patch change the shape of the document (a package, a component,
+				a field a package passes down), or only what is in the data of
+				something that is already there? The walk's result holds the data
+				of each entity and component itself, not a copy, so a change that
+				goes into data in place leaves the result as true as it was, and it
+				need not be made again. Asked of a patch before it is merged, against
+				the document as it was.
+
+			*/
+			const reshapes = (patch, at) => {
+
+				if(!isObject(patch) || !isObject(at))
+					return true;
+
+				return Object.keys(patch).some(key => {
+
+					let value = patch[key];
+
+					if(key === "properties") {
+
+						if(!isObject(value) || !isObject(at.properties))
+							return true;
+
+						return Object.keys(value).some(name => {
+
+							if(name !== "meta")
+								return true;
+
+							let meta = value.meta;
+							let held = at.properties.meta;
+
+							if(!isObject(meta) || !isObject(held))
+								return true;
+
+							return Object.keys(meta).some(field =>
+								field !== "data" || !isObject(meta.data) || !isObject(held.data));
+						});
+					}
+
+					if(key === "utilities") {
+
+						if(!isObject(value) || !isObject(at.utilities))
+							return true;
+
+						return Object.keys(value).some(name => {
+
+							let utility = value[name];
+							let held = at.utilities[name];
+
+							if(!isObject(utility) || !isObject(held) || !isObject(held.properties))
+								return true;
+
+							return Object.keys(utility).some(field => {
+
+								if(field !== "properties" || !isObject(utility.properties))
+									return true;
+
+								return Object.keys(utility.properties).some(name =>
+									name !== "data" || !isObject(utility.properties.data) || !isObject(held.properties.data));
+							});
+						});
+					}
+
+					if(key === "packages") {
+
+						if(!isObject(value) || !isObject(at.packages))
+							return true;
+
+						return Object.keys(value).some(name => reshapes(value[name], at.packages[name]));
+					}
+
+					return true;
+				});
+			};
+
 			scripts.forEach(record => {
 
 				let id = ace.identity(record);
@@ -891,6 +1009,8 @@
 					record.data.output != null ? record.data.output : "patch"
 				).toLowerCase();
 
+				let reshaped = outputMode === "override" || reshapes(parsed, context.data);
+
 				if(outputMode === "override")
 					context.data = parsed;
 				else
@@ -904,7 +1024,7 @@
 					context.resolved = ace.collect(context, context.data);
 					stale = false;
 
-				} else
+				} else if(reshaped)
 					stale = true;
 			});
 
@@ -1004,6 +1124,9 @@
 					data: clone(record.data),
 					source: clone(record.element.source),
 					content: record.element.content,
+					/* (what they were as text, kept: the check for a change below then writes the new out and compares, and does not write the old out again as well, for every component of every frame) */
+					dataText: JSON.stringify(record.data),
+					sourceText: JSON.stringify(record.element.source),
 					object: null
 				};
 
@@ -1040,9 +1163,12 @@
 
 				instance.record = record;
 
+				let dataText = JSON.stringify(record.data);
+				let sourceText = JSON.stringify(record.element.source);
+
 				let changed =
-					JSON.stringify(record.data) !== JSON.stringify(instance.data) ||
-					JSON.stringify(record.element.source) !== JSON.stringify(instance.source) ||
+					dataText !== instance.dataText ||
+					sourceText !== instance.sourceText ||
 					record.element.content !== instance.content;
 
 				if(!changed)
@@ -1056,6 +1182,8 @@
 
 				instance.data = clone(record.data);
 				instance.source = clone(record.element.source);
+				instance.dataText = dataText;
+				instance.sourceText = sourceText;
 				instance.content = record.element.content;
 
 				ace.dispatch(

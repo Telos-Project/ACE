@@ -2852,14 +2852,83 @@
 						return;
 					}
 
-					object.loader = importer.call(
+					/*
+
+						A model file is read and decoded once, however many things are made
+						from it: thirteen bats are thirteen sets of nodes (and materials, and
+						a skeleton, and clips, each their own, so that one can fade and
+						another not) over one body of vertices and one set of pictures,
+						not thirteen files decoded thirteen times. The first to ask loads it
+						into a container that is kept out of the scene; every one is made
+						from the container.
+
+					*/
+					if(context.meta.modelCache == null)
+						context.meta.modelCache = new Map();
+
+					let held = context.meta.modelCache.get(source);
+
+					if(held == null && BABYLON.SceneLoader.LoadAssetContainerAsync != null) {
+
+						held = BABYLON.SceneLoader.LoadAssetContainerAsync(
+							source.substring(0, split),
+							source.substring(split),
+							scene
+						);
+
+						context.meta.modelCache.set(source, held);
+
+						/* (one that failed is not kept, so that it is tried again) */
+						held.catch(() => context.meta.modelCache.delete(source));
+					}
+
+					object.loader = (held != null ? held.then(container => {
+
+						if(object.disposed)
+							return null;
+
+						let entries = container.instantiateModelsToScene(name => name, true, { doNotInstantiate: true });
+						let meshes = [];
+
+						entries.rootNodes.forEach(node => {
+
+							if(node instanceof BABYLON.AbstractMesh)
+								meshes.push(node);
+
+							node.getChildMeshes(false).forEach(mesh => meshes.push(mesh));
+						});
+
+						let materials = [];
+
+						meshes.forEach(mesh => {
+
+							if(mesh.material != null && !materials.includes(mesh.material))
+								materials.push(mesh.material);
+						});
+
+						/* what this one owns, to be let go with it (the pictures and the vertices are the container's, and are not) */
+						object.owned = { skeletons: entries.skeletons, groups: entries.animationGroups, materials };
+
+						return {
+							meshes,
+							animationGroups: entries.animationGroups,
+							skeletons: entries.skeletons,
+							materials,
+							transformNodes: [],
+							rootNodes: entries.rootNodes
+						};
+
+					}) : importer.call(
 						BABYLON.SceneLoader,
 						"",
 						source.substring(0, split),
 						source.substring(split),
 						scene
 
-					).then(content => {
+					)).then(content => {
+
+						if(content == null)
+							return;
 
 						/*
 
@@ -3085,6 +3154,17 @@
 
 					instance.object.mesh.dispose();
 				}
+
+				/* the skeleton, the clips and the materials that were made for it (a model made from the shared container has its own of each) */
+				let owned = instance.object.owned;
+
+				if(owned != null) {
+
+					owned.groups.forEach(group => group.dispose());
+					owned.skeletons.forEach(skeleton => skeleton.dispose());
+					owned.materials.forEach(material => material.dispose(false, false));
+					instance.object.owned = null;
+				}
 			}
 		},
 
@@ -3103,7 +3183,7 @@
 				"bottom", "left", "right" and the corner combinations.
 
 			*/
-			onCreate: (context, instance) => {
+			onCreate: (context, instance, reuse) => {
 
 				let scene = context.meta.scene;
 				let data = instance.data;
@@ -3172,6 +3252,63 @@
 				let rows = Math.max(1, lines.length);
 				let height = size * leading * rows;
 
+				/*
+
+					The same text box with other words in it keeps its plane, its material
+					and its canvas, and is drawn again: to make them anew for every change
+					(a number on a screen, counting) costs a good deal more than the
+					drawing, and leaves garbage besides.
+
+				*/
+				let signature = JSON.stringify([data, rows, canvasWidth, width, name]);
+
+				const paint = texture => {
+
+					let base = color(data.color, [1, 1, 1, 1]);
+					let canvas = texture.getContext();
+
+					canvas.clearRect(0, 0, canvasWidth, lineHeight * rows);
+					canvas.font = font;
+					canvas.textBaseline = "middle";
+					canvas.textAlign = align;
+					canvas.fillStyle = "rgba(" + [base.r, base.g, base.b].map(
+						channel => Math.round(channel * 255)
+					).join(",") + "," + base.a + ")";
+
+					if(data.shadow !== false) {
+
+						canvas.shadowColor = "rgba(0,0,0,0.85)";
+						canvas.shadowBlur = Math.round(lineHeight * 0.07);
+						canvas.shadowOffsetX = canvas.shadowOffsetY =
+							Math.max(1, Math.round(lineHeight * 0.02));
+					}
+
+					let x = align === "left" ? padding :
+						align === "right" ? canvasWidth - padding : canvasWidth / 2;
+
+					lines.forEach((line, index) =>
+						canvas.fillText(line, x, lineHeight * (index + 0.5))
+					);
+
+					texture.update(true);
+				};
+
+				if(hasDOM && reuse != null && reuse.signature === signature && reuse.texture != null) {
+
+					paint(reuse.texture);
+
+					ace.setState(context, instance.record, {
+						loaded: true,
+						lines: rows,
+						bounds: {
+							min: [-width / 2, -height / 2, 0],
+							max: [width / 2, height / 2, 0]
+						}
+					});
+
+					return reuse;
+				}
+
 				let plane = BABYLON.MeshBuilder.CreatePlane(name, {
 					width: Math.max(width, 0.001),
 					height: Math.max(height, 0.001),
@@ -3208,7 +3345,7 @@
 
 				own(plane, instance.entityKey);
 
-				let object = { mesh: plane, texture: null, material: null };
+				let object = { mesh: plane, texture: null, material: null, signature };
 
 				/*
 
@@ -3223,33 +3360,7 @@
 						width: canvasWidth, height: lineHeight * rows
 					}, scene, true);
 
-					let base = color(data.color, [1, 1, 1, 1]);
-					let canvas = texture.getContext();
-
-					canvas.clearRect(0, 0, canvasWidth, lineHeight * rows);
-					canvas.font = font;
-					canvas.textBaseline = "middle";
-					canvas.textAlign = align;
-					canvas.fillStyle = "rgba(" + [base.r, base.g, base.b].map(
-						channel => Math.round(channel * 255)
-					).join(",") + "," + base.a + ")";
-
-					if(data.shadow !== false) {
-
-						canvas.shadowColor = "rgba(0,0,0,0.85)";
-						canvas.shadowBlur = Math.round(lineHeight * 0.07);
-						canvas.shadowOffsetX = canvas.shadowOffsetY =
-							Math.max(1, Math.round(lineHeight * 0.02));
-					}
-
-					let x = align === "left" ? padding :
-						align === "right" ? canvasWidth - padding : canvasWidth / 2;
-
-					lines.forEach((line, index) =>
-						canvas.fillText(line, x, lineHeight * (index + 0.5))
-					);
-
-					texture.update(true);
+					paint(texture);
 
 					let material = new BABYLON.StandardMaterial(name, scene);
 
@@ -3280,8 +3391,15 @@
 
 			onChange: (context, instance) => {
 
-				operators[6].onDestroy(context, instance);
-				instance.object = operators[6].onCreate(context, instance);
+				let old = instance.object;
+				let next = operators[6].onCreate(context, instance, old);
+
+				/* (the same box with other words is drawn again, and is the same object: nothing to let go) */
+				if(next !== old) {
+
+					operators[6].onDestroy(context, instance);
+					instance.object = next;
+				}
 			},
 
 			onDestroy: (context, instance) => {
@@ -4192,6 +4310,55 @@
 					return key != null && allowed.has(key) && mesh.isEnabled();
 				};
 
+				/*
+
+					Babylon asks the predicate of every mesh in the scene for every ray
+					(a scene has thousands: every chunk of every plant), when only a few
+					can answer. So the meshes that can are listed once, for the tags
+					asked, and kept (made again when the number of meshes changes, and
+					every half second); a pick is made among them, the scene's list being
+					put aside for the length of the call. The predicate is still asked of
+					each, since a mesh may have been switched off since.
+
+				*/
+				let pool = scene.meshes;
+
+				if(allowed != null) {
+
+					if(context.meta.queryPool == null)
+						context.meta.queryPool = new Map();
+
+					let id = wanted.join("|");
+					let held = context.meta.queryPool.get(id);
+
+					if(held == null || held.count !== scene.meshes.length || context.frame - held.frame > 30) {
+
+						held = { count: scene.meshes.length, frame: context.frame, meshes: scene.meshes.filter(predicate) };
+						context.meta.queryPool.set(id, held);
+					}
+
+					pool = held.meshes;
+				}
+
+				const among = work => {
+
+					if(pool === scene.meshes)
+						return work();
+
+					let all = scene.meshes;
+
+					scene.meshes = pool;
+
+					try {
+
+						return work();
+
+					} finally {
+
+						scene.meshes = all;
+					}
+				};
+
 				const describe = pick => {
 
 					if(pick == null || !pick.hit)
@@ -4232,11 +4399,11 @@
 						height: context.meta.engine.getRenderHeight()
 					} : { width: 1, height: 1 };
 
-					let pick = scene.pick(
+					let pick = among(() => scene.pick(
 						data.screen[0] * size.width,
 						(1 - data.screen[1]) * size.height,
 						predicate
-					);
+					));
 
 					let hit = describe(pick);
 
@@ -4273,7 +4440,7 @@
 						Array.isArray(data.shape?.size) ? data.shape.size[0] :
 						data.distance != null ? data.distance : 1;
 
-					scene.meshes.forEach(mesh => {
+					pool.forEach(mesh => {
 
 						if(mesh.isEnabled() === false)
 							return;
@@ -4429,9 +4596,9 @@
 
 							/* Only a probe that asks (surfaces: "all") pays for the triangles of everything else; most only want the ground. */
 							let terrainKeys = new Set((context.meta.terrains || []).map(entry => entry.key));
-							let other = data.surfaces === "all" ? scene.pickWithRay(ray, mesh =>
+							let other = data.surfaces === "all" ? among(() => scene.pickWithRay(ray, mesh =>
 								predicate(mesh) && !terrainKeys.has(mesh.metadata?.aceEntity)
-							) : null;
+							)) : null;
 							let top = fast.y;
 							let away = origin.y - fast.y;
 
@@ -4454,7 +4621,7 @@
 
 						} else {
 
-							let hit = describe(scene.pickWithRay(ray, predicate));
+							let hit = describe(among(() => scene.pickWithRay(ray, predicate)));
 
 							if(hit != null)
 								hits.push(hit);
@@ -4462,7 +4629,7 @@
 
 					} else {
 
-						(scene.multiPickWithRay(ray, predicate) || []).forEach(pick => {
+						(among(() => scene.multiPickWithRay(ray, predicate)) || []).forEach(pick => {
 
 							let hit = describe(pick);
 

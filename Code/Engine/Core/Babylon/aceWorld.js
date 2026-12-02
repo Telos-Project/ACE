@@ -1262,6 +1262,9 @@
 					});
 
 					object.buckets.set(key, {
+						i,
+						j,
+						super: null,
 						array,
 						count: list.length,
 						cx: (i + 0.5) * chunk,
@@ -1315,7 +1318,15 @@
 						bucket.meshes.forEach(mesh => mesh.dispose());
 						bucket.meshes = [];
 						bucket.lod = -1;
+						bucket.super = null;
 					});
+
+					if(object.supers != null) {
+
+						object.supers.forEach(block => block.meshes.forEach(mesh => mesh.dispose()));
+						object.supers.clear();
+						object.dirty.clear();
+					}
 
 					object.asleep = true;
 				}
@@ -1393,170 +1404,306 @@
 			let built = 0;
 			let budget = object.frame < 60 ? 24 : 4;
 
+			/*
+
+				Merged levels. A level with `merge: N` (a number above 1) is not drawn
+				a chunk at a time: the chunks that want it are drawn together, as one
+				mesh for each block of N x N chunks, for what is far away and drawn
+				coarsely, where a mesh to each chunk is more meshes (each a call to the
+				graphics card) than the view needs. A block is made again when a chunk
+				joins or leaves it, the old one being let go only when the new one is
+				made, so that nothing blinks.
+
+			*/
+			if(object.dirty == null)
+				object.dirty = new Set();
+
+			if(object.supers == null)
+				object.supers = new Map();
+
+			const mergeOf = index => index >= 0 && lods[index].merge > 1 ? Math.floor(lods[index].merge) : 0;
+
+			const leave = bucket => {
+
+				if(bucket.super != null) {
+
+					bucket.super.members.delete(bucket);
+					object.dirty.add(bucket.super);
+					bucket.super = null;
+				}
+			};
+
+			const join = (bucket, index) => {
+
+				let n = mergeOf(index);
+				let key = index + "|" + Math.floor(bucket.i / n) + "," + Math.floor(bucket.j / n);
+				let block = object.supers.get(key);
+
+				if(block == null) {
+
+					block = { key, lod: index, members: new Set(), meshes: [] };
+					object.supers.set(key, block);
+				}
+
+				block.members.add(bucket);
+				bucket.super = block;
+				object.dirty.add(block);
+			};
+
+			let shadow = instance.data.shadow?.cast === true;
+
+			/*
+
+				Where each instance of a chunk stands, as a matrix. With `align` (0 to 1)
+				an instance is also leaned to the ground it is on, that far from upright,
+				so that something wide and flat at its foot (grass) lies on a slope and
+				does not pass through it. Nothing here allocates: it runs for every
+				instance of every chunk that is made.
+
+			*/
+			const placedFor = bucket => {
+
+				let placedAll = new Float32Array(bucket.count * 16);
+				let align = instance.data.align > 0 ? Math.min(1, instance.data.align) : 0;
+
+				for(let index = 0; index < bucket.count; index++) {
+
+					let record = index * RECORD;
+					let size = bucket.array[record + 4];
+					let x = bucket.array[record] + origin.x;
+					let y = bucket.array[record + 1] + origin.y;
+					let z = bucket.array[record + 2] + origin.z;
+
+					scratch.scale.set(size, size, size);
+					scratch.position.set(x, y, z);
+					Quaternion.RotationAxisToRef(Axis.Y, bucket.array[record + 3], scratch.rotation);
+
+					if(align > 0) {
+
+						let ground = ace.adapter.groundAt(context, x, z, null, true);
+
+						if(ground != null) {
+
+							/* the normal, only part of the way from upright: align of the way */
+							let nx = ground.normal[0] * align, nz = ground.normal[2] * align;
+							let ny = ground.normal[1] * align + (1 - align);
+							let length = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+
+							nx /= length; ny /= length; nz /= length;
+
+							if(ny < 0.9999) {
+
+								/* the turn that takes up to the normal: about the axis up x normal, by the angle between them */
+								scratch.axis.set(nz, 0, -nx);
+								let axis = Math.sqrt(nz * nz + nx * nx) || 1;
+
+								scratch.axis.scaleInPlace(1 / axis);
+								Quaternion.RotationAxisToRef(scratch.axis, Math.acos(Math.min(1, ny)), scratch.lean);
+
+								/* the instance is turned about its own up first, and then leaned */
+								scratch.lean.multiplyToRef(scratch.rotation, scratch.rotation);
+							}
+						}
+					}
+
+					Matrix.ComposeToRef(scratch.scale, scratch.rotation, scratch.position, scratch.placed);
+					scratch.placed.copyToArray(placedAll, index * 16);
+				}
+
+				return placedAll;
+			};
+
+			/* the matrices of one part of a model for the places of a chunk, written into `into` from instance `offset` */
+			const partMatrices = (part, placed, count, into, offset) => {
+
+				for(let index = 0; index < count; index++) {
+
+					Matrix.FromArrayToRef(placed, index * 16, scratch.placed);
+					part.relative.multiplyToRef(scratch.placed, scratch.out);
+					scratch.out.copyToArray(into, (offset + index) * 16);
+				}
+			};
+
+			/* a mesh for one part of a model, drawn at the places in `matrices` */
+			const partMesh = (part, name, matrices) => {
+
+				let mesh = part.mesh.clone(name, null);
+
+				/*
+
+					A clone keeps its source's parent, and the model's root is
+					disabled. The instance matrices already carry the whole path
+					from the model's root to this mesh, so the clone itself sits at
+					the origin.
+
+				*/
+				mesh.parent = null;
+
+				if(isObject(instance.data.sway))
+					swayed(mesh.material, instance.data.sway);
+
+				if(isObject(instance.data.skin))
+					skinned(mesh.material, instance.data.skin, scene);
+
+				/*
+
+					`lit: "up"`: the back of a surface is not lit as a back, but as the
+					front is (a blade of grass faces the sky whichever side one sees).
+
+				*/
+				if(instance.data.lit === "up" && mesh.material != null && "twoSidedLighting" in mesh.material)
+					mesh.material.twoSidedLighting = false;
+
+				/*
+
+					Clones of one model share its vertex data, and chunks of trees
+					that share it with a sibling stop drawing: whole groves vanish
+					the moment a neighbouring chunk is rebuilt, which, flying toward
+					a forest, looks like flickering. Each chunk's meshes therefore
+					own a copy of the geometry.
+
+				*/
+				if(typeof mesh.makeGeometryUnique === "function")
+					mesh.makeGeometryUnique();
+
+				mesh.position.set(0, 0, 0);
+				mesh.rotationQuaternion = BABYLON.Quaternion.Identity();
+				mesh.scaling.set(1, 1, 1);
+				mesh.setEnabled(true);
+				mesh.isPickable = false;
+				mesh.alwaysSelectAsActiveMesh = false;
+
+				/* (set first: with it set, giving the matrices does not have Babylon read every vertex and matrix to work the bounds out, as it otherwise does at once) */
+				mesh.doNotSyncBoundingInfo = true;
+				mesh.thinInstanceSetBuffer("matrix", matrices, 16, true);
+
+				/*
+
+					What the instances take up, for the view's culling: the sphere round the
+					model's own vertices put at each place (its radius grown by the
+					largest scale of the matrix), and the box round all of them. Babylon's
+					own way (thinInstanceRefreshBoundingInfo) reads every vertex of the mesh
+					and every matrix into new arrays, for every mesh made, which for
+					thousands of chunks is gigabytes of garbage, and the pauses of the
+					collector that goes with it.
+
+				*/
+				let local = mesh.getBoundingInfo().boundingSphere;
+				let cx = local.center.x, cy = local.center.y, cz = local.center.z, radius = local.radius;
+				let lowX = Infinity, lowY = Infinity, lowZ = Infinity, highX = -Infinity, highY = -Infinity, highZ = -Infinity;
+
+				for(let at = 0; at < matrices.length; at += 16) {
+
+					let s0 = matrices[at] * matrices[at] + matrices[at + 1] * matrices[at + 1] + matrices[at + 2] * matrices[at + 2];
+					let s1 = matrices[at + 4] * matrices[at + 4] + matrices[at + 5] * matrices[at + 5] + matrices[at + 6] * matrices[at + 6];
+					let s2 = matrices[at + 8] * matrices[at + 8] + matrices[at + 9] * matrices[at + 9] + matrices[at + 10] * matrices[at + 10];
+					let reach = radius * Math.sqrt(Math.max(s0, s1, s2));
+
+					/* the sphere's middle, carried by the matrix (row vectors: the translation is the fourth row) */
+					let x = cx * matrices[at] + cy * matrices[at + 4] + cz * matrices[at + 8] + matrices[at + 12];
+					let y = cx * matrices[at + 1] + cy * matrices[at + 5] + cz * matrices[at + 9] + matrices[at + 13];
+					let z = cx * matrices[at + 2] + cy * matrices[at + 6] + cz * matrices[at + 10] + matrices[at + 14];
+
+					if(x - reach < lowX) lowX = x - reach;
+					if(y - reach < lowY) lowY = y - reach;
+					if(z - reach < lowZ) lowZ = z - reach;
+					if(x + reach > highX) highX = x + reach;
+					if(y + reach > highY) highY = y + reach;
+					if(z + reach > highZ) highZ = z + reach;
+				}
+
+				if(lowX <= highX)
+					mesh.setBoundingInfo(new BABYLON.BoundingInfo(
+						new BABYLON.Vector3(lowX, lowY, lowZ), new BABYLON.Vector3(highX, highY, highZ)));
+
+				/* a chunk of plants is still: no world matrix to work out, and no bounds to follow, each frame */
+				mesh.freezeWorldMatrix();
+				mesh.doNotSyncBoundingInfo = true;
+
+				if(shadow)
+					H.shadowCaster?.(context, mesh);
+
+				return mesh;
+			};
+
 			for(const entry of pending) {
 
 				let { bucket, wanted } = entry;
 
-				if(wanted >= 0 && built > 0 && now() - started > budget)
+				if(wanted >= 0 && mergeOf(wanted) === 0 && built > 0 && now() - started > budget)
 					break;
 
 				bucket.meshes.forEach(mesh => mesh.dispose());
 				bucket.meshes = [];
+				leave(bucket);
 				bucket.lod = wanted;
 
 				if(wanted < 0)
 					continue;
 
+				/* a merged level takes its chunk into a block, which is made below */
+				if(mergeOf(wanted) > 0) {
+
+					join(bucket, wanted);
+					continue;
+				}
+
 				let model = object.models[wanted];
-				let shadow = instance.data.shadow?.cast === true;
-
-					/*
-
-					Where each instance stands, as a matrix, for this chunk: made when the
-					first part wants it. With `align` (0 to 1) an instance is also leaned
-					to the ground it is on, that far from upright, so that something wide
-					and flat at its foot (grass) lies on a slope and does not pass through
-					it. Nothing here allocates: it runs for every instance of every chunk
-					that is made.
-
-				*/
-				let placedAll = null;
-
-				const placedOf = () => {
-
-					if(placedAll != null)
-						return placedAll;
-
-					placedAll = new Float32Array(bucket.count * 16);
-
-					let align = instance.data.align > 0 ? Math.min(1, instance.data.align) : 0;
-
-					for(let index = 0; index < bucket.count; index++) {
-
-						let record = index * RECORD;
-						let size = bucket.array[record + 4];
-						let x = bucket.array[record] + origin.x;
-						let y = bucket.array[record + 1] + origin.y;
-						let z = bucket.array[record + 2] + origin.z;
-
-						scratch.scale.set(size, size, size);
-						scratch.position.set(x, y, z);
-						Quaternion.RotationAxisToRef(Axis.Y, bucket.array[record + 3], scratch.rotation);
-
-						if(align > 0) {
-
-							let ground = ace.adapter.groundAt(context, x, z, null, true);
-
-							if(ground != null) {
-
-								/* the normal, only part of the way from upright: align of the way */
-								let nx = ground.normal[0] * align, nz = ground.normal[2] * align;
-								let ny = ground.normal[1] * align + (1 - align);
-								let length = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-
-								nx /= length; ny /= length; nz /= length;
-
-								if(ny < 0.9999) {
-
-									/* the turn that takes up to the normal: about the axis up x normal, by the angle between them */
-									scratch.axis.set(nz, 0, -nx);
-									let axis = Math.sqrt(nz * nz + nx * nx) || 1;
-
-									scratch.axis.scaleInPlace(1 / axis);
-									Quaternion.RotationAxisToRef(scratch.axis, Math.acos(Math.min(1, ny)), scratch.lean);
-
-									/* the instance is turned about its own up first, and then leaned */
-									scratch.lean.multiplyToRef(scratch.rotation, scratch.rotation);
-								}
-							}
-						}
-
-						Matrix.ComposeToRef(scratch.scale, scratch.rotation, scratch.position, scratch.placed);
-						scratch.placed.copyToArray(placedAll, index * 16);
-					}
-
-					return placedAll;
-				};
+				let placed = placedFor(bucket);
 
 				model.parts.forEach(part => {
 
-					let mesh = part.mesh.clone(
-						instance.path.join(".") + "." + bucket.cx + "." + bucket.cz,
-						null
-					);
-
-					/*
-
-						A clone keeps its source's parent, and the model's root is
-						disabled. The instance matrices already carry the whole path
-						from the model's root to this mesh, so the clone itself sits at
-						the origin.
-
-					*/
-					mesh.parent = null;
-
-					if(isObject(instance.data.sway))
-						swayed(mesh.material, instance.data.sway);
-
-					if(isObject(instance.data.skin))
-						skinned(mesh.material, instance.data.skin, scene);
-
-					/*
-
-						`lit: "up"`: the back of a surface is not lit as a back, but as the
-						front is (a blade of grass faces the sky whichever side one sees).
-
-					*/
-					if(instance.data.lit === "up" && mesh.material != null && "twoSidedLighting" in mesh.material)
-						mesh.material.twoSidedLighting = false;
-
-					/*
-
-						Clones of one model share its vertex data, and chunks of trees
-						that share it with a sibling stop drawing: whole groves vanish
-						the moment a neighbouring chunk is rebuilt, which, flying toward
-						a forest, looks like flickering. Each chunk's meshes therefore
-						own a copy of the geometry.
-
-					*/
-					if(typeof mesh.makeGeometryUnique === "function")
-						mesh.makeGeometryUnique();
-
-					mesh.position.set(0, 0, 0);
-					mesh.rotationQuaternion = BABYLON.Quaternion.Identity();
-					mesh.scaling.set(1, 1, 1);
-					mesh.setEnabled(true);
-					mesh.isPickable = false;
-					mesh.alwaysSelectAsActiveMesh = false;
-
 					let matrices = new Float32Array(bucket.count * 16);
 
-					for(let index = 0; index < bucket.count; index++) {
-
-						/* (the matrices of the places are made once for the chunk, whatever the number of parts the model has) */
-						let record = index * RECORD;
-						Matrix.FromArrayToRef(placedOf(), index * 16, scratch.placed);
-						part.relative.multiplyToRef(scratch.placed, scratch.out);
-						scratch.out.copyToArray(matrices, index * 16);
-					}
-
-					mesh.thinInstanceSetBuffer("matrix", matrices, 16, true);
-					mesh.thinInstanceRefreshBoundingInfo(true);
-
-					/* a chunk of plants is still: no world matrix to work out, and no bounds to follow, each frame */
-					mesh.freezeWorldMatrix();
-					mesh.doNotSyncBoundingInfo = true;
-
-					if(shadow)
-						H.shadowCaster?.(context, mesh);
-
-					bucket.meshes.push(mesh);
+					partMatrices(part, placed, bucket.count, matrices, 0);
+					bucket.meshes.push(partMesh(part, instance.path.join(".") + "." + bucket.cx + "." + bucket.cz, matrices));
 				});
 
 				built++;
 			}
 
-			object.pending = pending.length > built ? true : null;
+			/* the blocks that changed, made again (the nearest first would be best, but a block is a handful of triangles to a tree: any order) */
+			for(const block of object.dirty) {
+
+				if(built > 0 && now() - started > budget)
+					break;
+
+				object.dirty.delete(block);
+
+				let members = [...block.members];
+				let model = object.models[block.lod];
+				let fresh = [];
+
+				if(members.length > 0) {
+
+					let total = members.reduce((sum, bucket) => sum + bucket.count, 0);
+					let placedList = members.map(placedFor);
+
+					model.parts.forEach(part => {
+
+						let matrices = new Float32Array(total * 16);
+						let offset = 0;
+
+						members.forEach((bucket, index) => {
+
+							partMatrices(part, placedList[index], bucket.count, matrices, offset);
+							offset += bucket.count;
+						});
+
+						fresh.push(partMesh(part, instance.path.join(".") + ".block." + block.key, matrices));
+					});
+				}
+
+				block.meshes.forEach(mesh => mesh.dispose());
+				block.meshes = fresh;
+
+				if(members.length === 0)
+					object.supers.delete(block.key);
+
+				built++;
+			}
+
+			object.pending = pending.length > built || object.dirty.size > 0 ? true : null;
 
 			ace.setState(context, instance.record, {
 				live,
@@ -1572,6 +1719,9 @@
 
 			object.buckets.forEach(bucket =>
 				bucket.meshes.forEach(mesh => mesh.dispose()));
+
+			if(object.supers != null)
+				object.supers.forEach(block => block.meshes.forEach(mesh => mesh.dispose()));
 
 			object.models.forEach(model =>
 				model.content.meshes.forEach(mesh => mesh.dispose()));
