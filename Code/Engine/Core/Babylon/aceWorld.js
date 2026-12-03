@@ -2442,7 +2442,10 @@
 		}
 	`;
 
-	const WATER_FRAGMENT = `
+	/* the maps beyond the first two: a sea can know the shores of as many islands as it has samplers for (the map `terrain`, `terrain2`, and `maps[0..3]`) */
+	const WATER_MORE = [3, 4, 5, 6];
+
+	const WATER_SOURCE = `
 		precision highp float;
 		precision highp sampler2D;
 		varying vec3 vWorld;
@@ -2464,6 +2467,7 @@
 		uniform float under;
 		uniform sampler2D heightMap, heightMap2, normA, normB;
 		uniform samplerCube sky;
+		// MORE-DECLS
 
 		float decode(vec2 texel) {
 			return texture2D(heightMap, texel / hinfo.x).r * hinfo.z + hinfo.y;
@@ -2478,7 +2482,10 @@
 			vec2 uv = vec2(0.5 + (xz.x - rect.x) / rect.z, 0.5 + (xz.y - rect.y) / rect.w);
 			if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
 				vec2 uw = vec2(0.5 + (xz.x - rect2.x) / rect2.z, 0.5 + (xz.y - rect2.y) / rect2.w);
-				if (rect2.z <= 0.0 || uw.x < 0.0 || uw.y < 0.0 || uw.x > 1.0 || uw.y > 1.0) return hinfo.w;
+				if (rect2.z <= 0.0 || uw.x < 0.0 || uw.y < 0.0 || uw.x > 1.0 || uw.y > 1.0) {
+					// MORE-ELEV
+					return hinfo.w;
+				}
 				vec2 q = uw * hinfo2.x - 0.5;
 				vec2 j = floor(q);
 				vec2 g = fract(q);
@@ -2506,6 +2513,7 @@
 			vec2 uw = vec2(0.5 + (xz.x - rect2.x) / rect2.z, 0.5 + (xz.y - rect2.y) / rect2.w);
 			if (rect2.z > 0.0 && uw.x >= 0.0 && uw.y >= 0.0 && uw.x <= 1.0 && uw.y <= 1.0)
 				return fadeB.y > fadeB.x ? 1.0 - smoothstep(fadeB.x, fadeB.y, dist) : 1.0;
+			// MORE-SEEN
 			return 1.0;
 		}
 
@@ -2597,6 +2605,34 @@
 		}
 	`;
 
+	const WATER_FRAGMENT = WATER_SOURCE
+		.replace("// MORE-DECLS", WATER_MORE.map(n => `
+		uniform vec4 rect${n};
+		uniform vec4 hinfo${n};
+		uniform vec2 fade${n};
+		uniform sampler2D heightMap${n};
+		float decode${n}(vec2 texel) {
+			return texture2D(heightMap${n}, texel / hinfo${n}.x).r * hinfo${n}.z + hinfo${n}.y;
+		}`).join("\n"))
+		.replace("// MORE-ELEV", WATER_MORE.map(n => `
+					{
+						vec2 u${n} = vec2(0.5 + (xz.x - rect${n}.x) / rect${n}.z, 0.5 + (xz.y - rect${n}.y) / rect${n}.w);
+						if (rect${n}.z > 0.0 && u${n}.x >= 0.0 && u${n}.y >= 0.0 && u${n}.x <= 1.0 && u${n}.y <= 1.0) {
+							vec2 q${n} = u${n} * hinfo${n}.x - 0.5;
+							vec2 j${n} = floor(q${n});
+							vec2 g${n} = fract(q${n});
+							return mix(
+								mix(decode${n}(j${n} + vec2(0.5, 0.5)), decode${n}(j${n} + vec2(1.5, 0.5)), g${n}.x),
+								mix(decode${n}(j${n} + vec2(0.5, 1.5)), decode${n}(j${n} + vec2(1.5, 1.5)), g${n}.x), g${n}.y);
+						}
+					}`).join("\n"))
+		.replace("// MORE-SEEN", WATER_MORE.map(n => `
+			{
+				vec2 u${n} = vec2(0.5 + (xz.x - rect${n}.x) / rect${n}.z, 0.5 + (xz.y - rect${n}.y) / rect${n}.w);
+				if (rect${n}.z > 0.0 && u${n}.x >= 0.0 && u${n}.y >= 0.0 && u${n}.x <= 1.0 && u${n}.y <= 1.0)
+					return fade${n}.y > fade${n}.x ? 1.0 - smoothstep(fade${n}.x, fade${n}.y, dist) : 1.0;
+			}`).join("\n"));
+
 	const water = {
 
 		type: "water",
@@ -2635,8 +2671,8 @@
 						"world", "viewProjection", "camPos", "sunDir", "sunColor", "fogColor",
 						"fogDensity", "time", "level", "shallowColor", "deepColor", "underColor",
 						"rect", "hinfo", "rect2", "hinfo2", "fadeA", "fadeB", "under"
-					],
-					samplers: ["heightMap", "heightMap2", "normA", "normB", "sky"]
+					].concat(WATER_MORE.flatMap(n => ["rect" + n, "hinfo" + n, "fade" + n])),
+					samplers: ["heightMap", "heightMap2", "normA", "normB", "sky"].concat(WATER_MORE.map(n => "heightMap" + n))
 				}
 			);
 
@@ -2679,7 +2715,7 @@
 
 			*/
 			let sized = [];
-			const height = (sampler, url) => {
+			const blank = sampler => {
 
 				let placeholder = BABYLON.RawTexture.CreateRTexture(
 					new Float32Array([0]), 1, 1, scene, false, false,
@@ -2688,6 +2724,11 @@
 
 				owned.push(placeholder);
 				material.setTexture(sampler, placeholder);
+			};
+
+			const height = (sampler, url) => {
+
+				blank(sampler);
 
 				loadHeights([url], "rg16").then(decoded => {
 
@@ -2791,8 +2832,40 @@
 				object.sheets.push({ mesh: flat, material: copy });
 			};
 
+			/* the maps after the second (`maps`, a list of the same shape as `terrain2`): each its own sampler, its own box, its own fade, and its own sheet */
+			let more = Array.isArray(data.maps) ? data.maps.filter(isObject).slice(0, WATER_MORE.length) : [];
+
+			WATER_MORE.forEach((n, k) => {
+
+				let map = more[k];
+
+				if(map == null) {
+
+					blank("heightMap" + n);
+					material.setVector4("rect" + n, new BABYLON.Vector4(0, 0, 0, 0));
+					material.setVector4("hinfo" + n, new BABYLON.Vector4(2, 0, 1, 0));
+					material.setVector2("fade" + n, span(null));
+					return;
+				}
+
+				let c = Array.isArray(map.center) ? map.center : [0, 0];
+				let e = Array.isArray(map.elevation) ? map.elevation : [-80, 1500];
+
+				height("heightMap" + n, map.height);
+				material.setVector4("rect" + n, new BABYLON.Vector4(c[0], c[1], map.size, map.size));
+				material.setVector4("hinfo" + n, new BABYLON.Vector4(map.resolution, e[0], e[1] - e[0], 0));
+				material.setVector2("fade" + n, span(map.fade));
+			});
+
 			sheet(terrain.fade != null ? Object.assign({ center: middle, size: extent }, { fade: terrain.fade }) : null, 0);
 			sheet(second, 1);
+
+			WATER_MORE.forEach((n, k) => {
+
+				if(more[k] != null)
+					sheet(more[k], n);
+			});
+
 
 			return object;
 		},

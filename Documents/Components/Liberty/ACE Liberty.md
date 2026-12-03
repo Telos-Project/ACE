@@ -204,7 +204,7 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | gravity | vec3 | [0,-9.81,0] | Omit or set null to disable physics simulation entirely |
-| background | color \| reference | [0,0,0,1] | A color, or `{ "texture": <path> }` referencing a cube texture, which becomes the sky and the environment. The sky is scenery and never answers a query. A background whose alpha is zero shows nothing at all, which is what an augmented session needs: the camera passthrough shows wherever the document has drawn nothing. The same document on a screen shows black |
+| background | color \| reference | [0,0,0,1] | A color, or `{ "texture": <path> }` referencing a cube texture, which becomes the sky and the environment. It follows the document: a patch that names another cube texture (both loaded, neither made again) gives the world the other sky and the other light, at once. The sky is scenery and never answers a query. A background whose alpha is zero shows nothing at all, which is what an augmented session needs: the camera passthrough shows wherever the document has drawn nothing. The same document on a screen shows black |
 | horizon | number | 1000 | Sky radius |
 | ambient | color | [0,0,0] | Ambient light contribution |
 | fog | object | — | `{ color, near, far }` for a linear fog, or `{ color, density }` for an exponential-squared haze. A fog colour is a display colour: it is mixed in after the gamma curve |
@@ -340,6 +340,7 @@ derives from it.
 | instances | object[] | — | Per-instance `{ position, rotation, scale }`, drawing the same mesh once for each. A tiled scene is thousands of copies of a handful of shapes, and a component apiece would be thousands of components to say the same thing |
 | node | string | — | For loaded models, show only the named sub-node |
 | opacity | number | 1 | How much of it can be seen; below 1 it is translucent. Changing only the opacity is cheap enough to do every frame |
+| dither | boolean | false | Fade by discarding pixels instead of blending them. A mesh with `dither: true` stays opaque (drawn with the opaque things, writing depth, hidden and shown by the depth test as any solid is), and `opacity` is the share of its pixels that are kept, in a fixed pattern of noise: it needs no sorting against anything translucent, so a thing that fades in front of clouds, water or its own far side is right from every side. Prefer it for anything that fades out (a place that is going, a body that is falling). Translucency by blending remains right for glass, haze and soft particles, where the thing is meant to be seen through, and is ordered by `order` (below) and by distance within an order |
 | order | integer | 0 | Draw layer; see below |
 
 2D sprites are expressed as `shape: "plane"` with a material carrying a `region`. Sprite sheets
@@ -1042,6 +1043,7 @@ wide as the refraction of water allows, and beyond it `under`. Both sides take t
 | layers | object | | `{ a, b }`: two tileable normal maps |
 | terrain | object | | `{ height, size, elevation, resolution, floor, center, fade }`: the height image, how wide it is, what 0 and 1 mean, its side in samples, the level of the sea floor past its edge, and the world x, z the image is centred on (default 0, 0). `fade` is `[from, to]`, the same distances as the terrain's own (§2.3.18) |
 | terrain2 | object | | A second image of the same kind (`{ height, size, elevation, resolution, center, fade }`) for a second island; the depth of water is read from whichever covers the point, and from the floor level where neither does |
+| maps | list | | Up to four more images of the same kind as `terrain2`, for as many more islands; each has its own height image, box, `fade` and, where it fades, its own sheet of open sea. A map is read whether or not the island it is of is in the scene (an island that is a part brought in when it is near, §2.7, has its shores in the sea from the first), so that the sea is shaded by it from the distance at which the island is fetched |
 
 Where land is above the sea, the sea is not drawn: that is how an island stands out of it. Where an
 island has a `fade`, the sea takes the island's place as the island fades: over the land, and over the
@@ -1337,6 +1339,10 @@ surface, and entity tags identifying its semantic label where the platform suppl
 geometry is thereby readable, queryable, and drawn by the same means as authored geometry, and
 needs no component of its own.
 
+The reserved entity itself also carries, in `properties.meta.state.references`, the state (`loading`,
+`loaded` or `failed`) of every external package the document names, by location (§2.7.2). Like the
+rest of the entity's state it is rewritten each frame, and a script's writes to it are discarded.
+
 ## 2.6 - Example
 
 A cube that falls onto a floor, is lit, and can be pushed with the spacebar.
@@ -1443,3 +1449,72 @@ A cube that falls onto a floor, is lit, and can be pushed with the spacebar.
         }
       }
     }
+
+## 2.7 - External Packages
+
+A package may be given as a string in place of an object (APInt §2.1.2). The string is a *location*,
+and the package it stands for is not part of the document but is fetched, by a means the host
+chooses, and stands in the document's place for as long as the document names it. This is how a
+world is spread over several documents, with the parts brought in and sent away as they are
+needed: an island is a file; the document says where, and the game plays with the island that
+arrives. The convention below is everything a document and its scripts may rely on; how a location
+is read (a file, a network request, a store of packages) is the host's own.
+
+### 2.7.1 - Naming and Releasing
+
+A document names a location by having it as a package. It stops naming it by removing it (a patch
+that sets the package to `null`, §2.4.2), or by replacing it with another. Nothing else is needed
+to bring a part in or to send it away, and no script need call anything to do either: a script
+that wants an island present puts its location in the document, and one that wants it gone takes
+it out.
+
+A location is requested the first time a document names it. It is *released* when the document no
+longer names it: the package it stood for is gone from the document (so that its entities and
+components are destroyed as any are that are removed, in the same step) and so is what the host
+holds of its state. A location named again after it was released is requested again; nothing from
+the first time is kept, so a part that was changed while it was in play comes back as its file has it.
+
+A location named in more than one place is requested once and stands in each of them; it is
+released when the last of them goes.
+
+### 2.7.2 - State
+
+Each location named has a state, which the reserved entity (§2.5) carries as
+`engine.properties.meta.state.references`, an object keyed by location:
+
+| State | Meaning |
+|---|---|
+| loading | requested, and not yet answered; there is nothing in the package's place |
+| loaded | answered; the package is in the document's place, and takes part in the frame |
+| failed | the host could not provide it, or provided something that is not a package; there is nothing in its place, and it is not asked for again until the document has stopped naming it and named it again |
+
+A location that is not named has no entry. A script may read the state to wait for a part to
+arrive (before it moves the player to it, or removes the part it replaces), to show that one is
+being fetched, or to try again by releasing and naming. The state is rewritten each frame, as the
+rest of the reserved entity is, and what a script writes to it is discarded.
+
+### 2.7.3 - Content
+
+The package that arrives is a package like any other, and may carry entities, components, scripts
+and further string packages (these are requested and released in turn, and are released
+along with it). Its aliases are those of the place it stands in, so that two locations
+named in different places may hold the same names without meeting.
+
+A package that arrives does not become part of what the document *holds*, only of what the
+document *means*: scripts that are given the document as a structure see the string, not what it
+stands for, and a patch that goes *into* the place of a string replaces the string. For that
+reason what is to change while a part is in play (taken items, defeated creatures, an opened door)
+belongs in the document itself, in a package that is not external, and what is external is what
+does not change: terrain, scatter, buildings, the places things are put. A part answers to the
+document by what the document says about it, and not by being written to.
+
+### 2.7.4 - Timing
+
+A request is answered after the frame that made it, never within it. The first frame that has the
+package is a later one, of a number the host decides, and a document shall not suppose a part
+present before its state is `loaded`. Releasing is immediate: the frame after the document stops
+naming a location, nothing of it remains. Parts to be brought in should be named some distance
+before they are needed, and parts to be sent away should be released some distance after they
+are not, so that a player who stops at the edge of a distance does not see a part brought in and
+sent away on every other frame; a script that does this keeps the distances as two, one to name
+at and a longer to release at.

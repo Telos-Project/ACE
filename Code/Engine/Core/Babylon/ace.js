@@ -289,6 +289,9 @@
 			/* an entity's key to the key of the entity above it (none, for the top ones) */
 			const parents = new Map();
 
+			/* the locations that the document names, in this walk (what is not named any more is let go of, at the end of it) */
+			const named = new Set();
+
 			const inherit = (parent, own) => {
 
 				if(own == null)
@@ -314,6 +317,8 @@
 			const walk = (pkg, path, inherited, reserved, inner, parentKey) => {
 
 				if(typeof pkg === "string") {
+
+					named.add(pkg);
 
 					let resolved = context != null ?
 						context.references[pkg] : null;
@@ -427,6 +432,20 @@
 
 			/*
 
+				A reference is held for as long as the document names it: one that
+				is named no more is released (the package, and the record of its
+				state), and naming it again asks for it anew (§2.7 of the spec).
+
+			*/
+			if(context != null)
+				Object.keys(context.references).forEach(location => {
+
+					if(!named.has(location))
+						ace.release(context, location);
+				});
+
+			/*
+
 				A package is part of the scene only if something beneath it is a
 				component. APInt utilities without the tag are data — world
 				content, tables, saved state — and the packages holding them are
@@ -455,27 +474,72 @@
 		identity: record =>
 			record.id != null ? "#" + record.id : record.key,
 
+		/*
+
+			The life of a reference: named by the document, it is requested; it is
+			`loading` until the resolver answers, then `loaded` (and its package is
+			in the document's place) or `failed` (and nothing is); when the
+			document stops naming it, it is released, whatever it was doing, and an
+			answer that comes after is let fall. `context.referenceState` holds the
+			state of each, by location, and is written into the reserved entity
+			by the adapter (§2.5, §2.7).
+
+		*/
 		request: (context, location) => {
 
 			if(context.references[location] !== undefined)
 				return;
 
-			if(typeof ace.resolve !== "function") {
-
-				context.references[location] = null;
-				return;
-			}
+			if(context.referenceState == null)
+				context.referenceState = { };
 
 			context.references[location] = null;
 
-			Promise.resolve(ace.resolve(location)).then(pkg => {
+			if(typeof ace.resolve !== "function") {
+
+				context.referenceState[location] = "failed";
+				return;
+			}
+
+			context.referenceState[location] = "loading";
+
+			let ask = { };
+
+			(context.asked = context.asked != null ? context.asked : { })[location] = ask;
+
+			Promise.resolve().then(() => ace.resolve(location)).then(pkg => {
+
+				if(context.asked[location] !== ask)
+					return;
+
+				delete context.asked[location];
+
+				if(pkg == null || typeof pkg !== "object")
+					throw new Error("no package");
 
 				context.references[location] = pkg;
+				context.referenceState[location] = "loaded";
 
 			}).catch(() => {
 
+				if(context.asked[location] !== ask)
+					return;
+
+				delete context.asked[location];
 				context.references[location] = null;
+				context.referenceState[location] = "failed";
 			});
+		},
+
+		release: (context, location) => {
+
+			delete context.references[location];
+
+			if(context.referenceState != null)
+				delete context.referenceState[location];
+
+			if(context.asked != null)
+				delete context.asked[location];
 		},
 
 		// ------------------------------------------------------- engine state

@@ -459,9 +459,90 @@
 		its near one.
 
 	*/
+	/*
+
+		A fade that needs no order. Anything translucent is drawn after the opaque
+		things and sorted among its own kind by distance, which is never right
+		where two translucent things interleave in depth (a cloud in front of one
+		part of a fading island and behind another, the island's own near side
+		and far side): what is drawn first is covered by what is drawn later,
+		whichever is nearer. A mesh with `dither: true` does not fade by blending
+		at all. It stays opaque (drawn with the opaque things, writing its depth,
+		hidden and shown by the depth test as any solid is), and a share of its
+		pixels is thrown away, in a fixed pattern of noise, in proportion to how
+		much of it is to be gone: the sum of many such pixels is a fade, to the
+		eye and more so after the edge smoothing, and nothing has to be sorted.
+		It is done by a plugin of the material, so it holds for every kind of
+		material that has one.
+
+	*/
+	let ditherClass = null;
+
+	const attachDither = material => {
+
+		if(material == null || material.__aceDither !== undefined || BABYLON.MaterialPluginBase == null)
+			return;
+
+		try {
+
+			if(ditherClass == null) {
+
+				ditherClass = class AceDither extends BABYLON.MaterialPluginBase {
+
+					constructor(owner) {
+
+						super(owner, "AceDither", 290, { ACE_DITHER: false }, true, true);
+						this.amount = 1;
+					}
+
+					getClassName() { return "AceDither"; }
+
+					prepareDefines(defines) { defines.ACE_DITHER = true; }
+
+					getUniforms() {
+
+						return {
+							ubo: [{ name: "aceDither", size: 1, type: "float" }],
+							fragment: "uniform float aceDither;"
+						};
+					}
+
+					bindForSubMesh(uniformBuffer) { uniformBuffer.updateFloat("aceDither", this.amount); }
+
+					getCustomCode(shaderType) {
+
+						if(shaderType !== "fragment")
+							return null;
+
+						return {
+							CUSTOM_FRAGMENT_BEFORE_FRAGCOLOR: `
+								if (aceDither < 1.0) {
+									float aceNoise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+									if (aceNoise >= aceDither) discard;
+								}`
+						};
+					}
+				};
+			}
+
+			material.__aceDither = new ditherClass(material);
+
+		} catch(error) {
+
+			/* a Babylon without material plugins: it fades by blending, as everything else does */
+			material.__aceDither = undefined;
+		}
+	};
+
 	const fade = (meshes, value) => {
 
 		meshes.forEach(target => {
+
+			if(target.material != null && target.material.__aceDither != null) {
+
+				target.material.__aceDither.amount = value;
+				return;
+			}
 
 			if(target.visibility !== undefined)
 				target.visibility = value;
@@ -1316,11 +1397,8 @@
 
 				let background = instance.data.background;
 
-				if(instance.object.skybox != null ||
-					!isObject(background) || background.texture == null) {
-
+				if(!isObject(background) || background.texture == null)
 					return;
-				}
 
 				let texture = resolveTexture(context, background.texture);
 
@@ -1328,6 +1406,37 @@
 					return;
 
 				let scene = context.meta.scene;
+
+				/*
+
+					The sky follows the document: a world whose background is made to
+					name another cube texture (a golden sky for a golden place, both
+					loaded, neither made again) has the new one for its sky and for
+					the light it gives, at once.
+
+				*/
+				if(instance.object.skybox != null) {
+
+					if(texture !== instance.object.skyTexture) {
+
+						let material = instance.object.skybox.material;
+
+						if(material != null && material.reflectionTexture != null) {
+
+							let own = texture.clone();
+
+							own.coordinatesMode = BABYLON.Texture.SKYBOX_MODE;
+							material.reflectionTexture = own;
+						}
+
+						scene.environmentTexture = texture;
+						instance.object.skyTexture = texture;
+					}
+
+					return;
+				}
+
+				instance.object.skyTexture = texture;
 
 				instance.object.skybox = scene.createDefaultSkybox(
 					texture,
@@ -3011,6 +3120,9 @@
 							data.shadow?.receive !== false;
 					}
 
+					if(data.dither === true)
+						attachDither(target.material);
+
 					/*
 
 						Translucent surfaces are drawn far to near, measured to
@@ -3102,6 +3214,9 @@
 
 				if(mesh.material !== wanted)
 					mesh.material = wanted;
+
+				if(instance.data.dither === true && wanted != null)
+					attachDither(wanted);
 			},
 
 			onChange: (context, instance, previous) => {
@@ -5203,6 +5318,8 @@
 			adapter.cursor(context, displayData.cursor);
 
 			let reserved = {
+				/* the state of the references the document names (loading, loaded, failed), by location (spec 2.7) */
+				properties: { meta: { state: { references: Object.assign({ }, context.referenceState) } } },
 				utilities: {
 					time: {
 						properties: {
