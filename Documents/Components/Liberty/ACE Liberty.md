@@ -390,7 +390,8 @@ opaque white material is used. Materials are shared across entities by reference
 | filter | string | "linear" | `"nearest"` shows each picture exactly as drawn: the nearest sample, never a blend of two, and no smaller copies of it; the picture is clamped at its edges rather than repeated. Pixel art. Applies to the pictures named by `maps` by location; a picture named by reference keeps the filter of its own texture (§2.3.6) |
 | tiling | vec2 | [1,1] | |
 | offset | vec2 | [0,0] | |
-| maps | object | — | `{ base, normal, metallic, roughness, emissive, occlusion }` |
+| maps | object | — | `{ base, normal, metallic, roughness, emissive, occlusion, mix }`. `mix` is a second picture (a location string only) that takes the place of `base` high on a mesh and passes into it lower down, by the height of each point in the world (§ below `mixRho`) |
+| mixRho | number | 10 | With `maps.mix`: the mix picture is all there is down to a quarter of `mixRho` below the height of the mesh's own origin, and has passed into `base` altogether by one and seven tenths of it below that. For the grass on the top of a floating island and the rock under it, with no line between. The pictures are laid by where each point is (the mesh's own `uvs`), so they do not stretch with the shape; the height is read in the world, not from the vertices' colours (which a mesh with alpha would draw translucent) |
 | target | string | — | Named material slot of a loaded model to override |
 
 Each value of `maps` is either a literal location string or a texture reference of the form

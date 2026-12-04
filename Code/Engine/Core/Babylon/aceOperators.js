@@ -534,6 +534,115 @@
 		}
 	};
 
+	/*
+
+		A surface that passes from one picture to another by degrees with its
+		height: a material with `maps.mix` has, besides its `base`, a second
+		picture, which is all of what is within `mixRho` (a quarter of it, in fact,
+		to be exact) below the height of the mesh's own origin, and fades into the
+		base over the next `mixRho` and a half below that: grass on the top of a
+		floating island, and the rock under it, with no line between. It is the
+		height of each point in the world that is read, not a colour of the
+		vertices (which Babylon makes opaque unless a mesh has alpha, and then
+		draws it translucent). Only for a PBR material.
+
+	*/
+	let mixClass = null;
+
+	const attachMix = (material, texture, rho) => {
+
+		if(material.__aceMix !== undefined) {
+
+			if(material.__aceMix != null) {
+
+				material.__aceMix.texture = texture;
+				material.__aceMix.rho = rho;
+			}
+
+			return;
+		}
+
+		if(BABYLON.MaterialPluginBase == null || !(material instanceof BABYLON.PBRMaterial)) {
+
+			material.__aceMix = null;
+			return;
+		}
+
+		try {
+
+			if(mixClass == null) {
+
+				mixClass = class AceMix extends BABYLON.MaterialPluginBase {
+
+					constructor(owner) {
+
+						super(owner, "AceMix", 280, { ACE_MIX: false }, true, true);
+						this.texture = null;
+						this.rho = 10;
+					}
+
+					getUniforms() {
+
+						return {
+							ubo: [{ name: "aceMixTop", size: 1, type: "float" }, { name: "aceMixRho", size: 1, type: "float" }],
+							fragment: "uniform float aceMixTop; uniform float aceMixRho;"
+						};
+					}
+
+					getClassName() { return "AceMix"; }
+
+					isReadyForSubMesh() { return this.texture == null || this.texture.isReady(); }
+
+					prepareDefines(defines) { defines.ACE_MIX = this.texture != null; }
+
+					getSamplers(samplers) { samplers.push("aceMixSampler"); }
+
+					bindForSubMesh(uniformBuffer, scene, engine, subMesh) {
+
+						if(this.texture != null)
+							uniformBuffer.setTexture("aceMixSampler", this.texture);
+
+						let mesh = subMesh != null ? subMesh.getRenderingMesh() : null;
+
+						uniformBuffer.updateFloat("aceMixTop", mesh != null ? mesh.getWorldMatrix().m[13] : 0);
+						uniformBuffer.updateFloat("aceMixRho", this.rho);
+					}
+
+					hasTexture(texture) { return this.texture === texture; }
+
+					getActiveTextures(list) { if(this.texture != null) list.push(this.texture); }
+
+					getCustomCode(shaderType) {
+
+						if(shaderType !== "fragment")
+							return null;
+
+						return {
+							CUSTOM_FRAGMENT_DEFINITIONS: "uniform sampler2D aceMixSampler;",
+							CUSTOM_FRAGMENT_BEFORE_LIGHTS: `
+								#if defined(ACE_MIX) && defined(MAINUV1)
+								{
+									float aceWeight = 1.0 - smoothstep(0.25 * aceMixRho, 1.7 * aceMixRho, aceMixTop - vPositionW.y);
+									vec3 aceMixed = pow(texture2D(aceMixSampler, vMainUV1).rgb, vec3(2.2));
+									surfaceAlbedo = mix(surfaceAlbedo, aceMixed, aceWeight);
+								}
+								#endif`
+						};
+					}
+				};
+			}
+
+			let plugin = new mixClass(material);
+
+			plugin.texture = texture;
+			material.__aceMix = plugin;
+
+		} catch(error) {
+
+			material.__aceMix = null;
+		}
+	};
+
 	const fade = (meshes, value) => {
 
 		meshes.forEach(target => {
@@ -2441,6 +2550,17 @@
 						}
 					}
 				});
+
+				if(isObject(data.maps) && typeof data.maps.mix === "string") {
+
+					if(object.owned == null)
+						object.owned = { };
+
+					if(object.owned.mix == null)
+						object.owned.mix = new BABYLON.Texture(data.maps.mix, context.meta.scene);
+
+					attachMix(material, object.owned.mix, data.mixRho != null ? data.mixRho : 10);
+				}
 
 				if(pendingVideo)
 					material.alpha = 0;
