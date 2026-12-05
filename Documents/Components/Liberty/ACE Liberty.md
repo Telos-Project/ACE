@@ -329,7 +329,11 @@ derives from it.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| shape | string | — | "box", "sphere", "plane", "cylinder", "capsule", "torus", "ground", "heightmap" |
+| shape | string | — | "box", "sphere", "plane", "cylinder", "capsule", "torus", "ground", "heightmap", "lathe" |
+| profile | [number, number][] | — | For `"lathe"`: a line of `[radius, height]` points that begins on the axis, goes outward and down, and ends on the axis, and is turned round the vertical axis. A floating island is some twenty points; its vertices are made when it is |
+| segments | integer | 16 | (as above, for `"lathe"`: the steps round the axis, 32 if not given) |
+| rim | object | — | For `"lathe"`: `{ seed, amount }`. The radius at each angle is multiplied by `1 + amount × w`, w a smooth closed wobble (between -1 and 1) that comes from the seed, so that two things made from one profile do not have one edge |
+| tile, drop | number | 16, 13 | For `"lathe"`: the pictures are laid by where a point is, `tile` metres to a repeat across, drawn out along the slant by `drop` metres of height to a repeat, so that they do not stretch with the shape |
 | elevation | vec2 | [0, size.y] | Minimum and maximum height, heightmap only |
 | resolution | vec2 | — | Sample grid dimensions when heights arrive as raw content |
 | size | vec3 \| number | [1,1,1] | Dimensions, by shape. box: `[width, height, depth]` along X, Y, Z. sphere: diameters along X, Y, Z. plane: `[width, height]`, a vertical sheet in the XY plane facing +Z, visible from both sides. ground: `[width, depth]` along X and Z, a flat sheet lying face up. cylinder: `[diameter, height]`. capsule: `[diameter, height]`. torus: `[diameter, thickness]`. A single number is used for every dimension |
@@ -354,7 +358,7 @@ sea at 5, clouds at 8) sits below menus (10 to 20) and the heads-up display (30 
 of 10 or more makes the surface an *overlay*: it is drawn after everything else with its own depth,
 so a wall between it and the viewer does not hide it. A heads-up display or menu is an overlay, and
 may be placed far from the camera and scaled up, which keeps small position errors far from the
-world's origin from showing as shaking.
+world's origin from showing as shaking. The flat pieces of an overlay (planes, text) are painted in the order of their `order` and, within one order, from the far to the near, and are not tested against one another's depth: pieces that are millimetres apart in a world whose numbers are not that exact (a menu a long way from the middle of a large world) cannot then tilt into one another and cut across, however far the viewer is from the origin. Loaded models in an overlay do keep their own depth. (A loaded model in an overlay is drawn with the blended things too, with its depth laid down first, for the same reason. The flat pieces are drawn with the blended things whatever their material, since a group draws everything opaque before anything blended and would otherwise put an opaque picture under a dimming layer of a lower order.)
 
 **state**
 
@@ -914,6 +918,7 @@ drawn at all.
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | table | string \| string[] | — | Locations of the instance table |
+| sample | object | — | A table that is a rule, in place of `table`: `{ radius, spacing, seed, origin, inset, clear, scale }`. Over a disc of `radius` metres about `origin` ([x, y, z]), on a grid of `spacing` with each place moved by a random share of it, none within `inset` of the edge nor within `clear` (a half-width, a square hole in the middle), each turned at random and `scale[0]` plus up to `scale[1]` in size; the same every time, from `seed`. The grass of a floating island is a rule of this kind, not a file |
 | chunk | number | 256 | Chunk size in metres |
 | lods | object[] | — | `{ source, range, merge }` in increasing range; `source` is a list of locations as for a mesh. `merge` (a number above 1, optional): the chunks that want this level are drawn together, as one mesh for each block of `merge` x `merge` chunks, not a mesh to a chunk; for the far levels of a scatter, where a mesh to a chunk is more calls to the graphics card than the view needs. A block is made again when a chunk joins it or leaves it |
 | collide | object | — | Makes the instances solid (§2.3.14, §2.3.26). A trunk, `{ radius, height, base }`, as a cylinder in metres at unit scale about each instance's origin, and optionally a `crown`, `{ radius, base, height }`, above it. Scaled with the instance. The entity must carry a tag the query selects |

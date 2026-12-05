@@ -643,6 +643,80 @@
 		}
 	};
 
+	/*
+
+		A surface of revolution (`shape: "lathe"`): a profile, a list of [radius,
+		height] points that begins on the axis and goes outward and down and ends on
+		the axis again, turned round it in `segments` steps, its radius at each angle
+		scaled by a closed wobble that comes from `rim.seed` and is `rim.amount`
+		large (so that no two things made of the same profile have the same edge).
+		The pictures are laid by where a point is: `tile` metres to a repeat across,
+		and the height drawn out along the slant by `drop`. What is a thing of some
+		thousands of numbers when it is written out is some twenty when it is made.
+
+	*/
+	const lathe = data => {
+
+		let profile = data.profile.filter(point => Array.isArray(point) && point.length >= 2);
+		let segments = Math.max(3, data.segments != null ? Math.floor(data.segments) : 32);
+		let rim = isObject(data.rim) ? data.rim : { };
+		let amount = rim.amount != null ? rim.amount : 0;
+		let tile = data.tile != null ? data.tile : 16;
+		let drop = data.drop != null ? data.drop : 13;
+		let seed = (rim.seed != null ? Math.floor(rim.seed) : 0) + 1;
+
+		const random = () => {
+
+			seed = (seed + 0x6D2B79F5) >>> 0;
+
+			let t = seed;
+
+			t = Math.imul(t ^ (t >>> 15), t | 1);
+			t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+
+			return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+		};
+
+		let waves = [[2, 0.5], [3, 0.35], [5, 0.15]].map(([turns, weight]) => ({ turns, weight, phase: random() * Math.PI * 2 }));
+		let positions = [];
+		let uvs = [];
+		let indices = [];
+
+		profile.forEach(point => {
+
+			for(let step = 0; step < segments; step++) {
+
+				let angle = step / segments * Math.PI * 2;
+				let wobble = 0;
+
+				waves.forEach(wave => { wobble += wave.weight * Math.sin(wave.turns * angle + wave.phase); });
+
+				let reach = point[0] * (1 + amount * wobble);
+				let x = Math.cos(angle) * reach;
+				let z = Math.sin(angle) * reach;
+				let y = point[1];
+
+				positions.push(+x.toFixed(3), +y.toFixed(3), +z.toFixed(3));
+				uvs.push(+(x / tile + y / drop).toFixed(4), +(z / tile + y / (drop * 1.15)).toFixed(4));
+			}
+		});
+
+		for(let ring = 0; ring < profile.length - 1; ring++) {
+
+			for(let step = 0; step < segments; step++) {
+
+				let a = ring * segments + step;
+				let b = ring * segments + (step + 1) % segments;
+				let c = (ring + 1) * segments + step;
+				let d = (ring + 1) * segments + (step + 1) % segments;
+
+				indices.push(a, c, b, b, c, d);
+			}
+		}
+
+		return { positions, indices, uvs };
+	};
+
 	const fade = (meshes, value) => {
 
 		meshes.forEach(target => {
@@ -1386,6 +1460,30 @@
 					ready: true,
 					capabilities
 				});
+
+				/*
+
+					`overlayOrder`: the layer of overlays (order 10 and above, drawn last, in a
+					group of their own with a fresh depth) is painted from the lowest `order`
+					to the highest, and within one order from the far to the near, whatever
+					is opaque and whatever is blended. Its flat pieces do not test depth
+					(a piece of a menu is some millimetres from the next, and far from the
+					middle of the world a float cannot tell them apart: two large panels
+					that are nearly one plane were tilted into each other, and cut across
+					one another along a line, and the world showed through the gap).
+
+				*/
+				const overlayOrder = (a, b) => {
+
+					let first = a.getMesh(), second = b.getMesh();
+
+					if(first.alphaIndex !== second.alphaIndex)
+						return first.alphaIndex - second.alphaIndex;
+
+					return second._distanceToCamera - first._distanceToCamera;
+				};
+
+				scene.setRenderingOrder(3, overlayOrder, overlayOrder, overlayOrder);
 
 				return { scene, skybox: null };
 			},
@@ -2753,14 +2851,14 @@
 					return object;
 				}
 
-				/* Manual geometry, supplied through the APInt content field. */
-				if(instance.content != null) {
+				/* Manual geometry, supplied through the APInt content field, or a surface of revolution made from a profile. */
+				if(instance.content != null || (shape === "lathe" && Array.isArray(data.profile))) {
 
 					let geometry = null;
 
 					try {
 
-						geometry = typeof instance.content === "string" ?
+						geometry = instance.content == null ? lathe(data) : typeof instance.content === "string" ?
 							JSON.parse(instance.content) :
 							operators[5].decode(instance.content, data.layout);
 
@@ -3259,6 +3357,17 @@
 					if(data.order != null && data.order >= 10)
 						target.renderingGroupId = 3;
 
+					/* A model in an overlay is drawn with the blended things, a group drawing all that is opaque first and so a blended panel of a lower order painting over it; and its depth is laid down first (a pre-pass), so that its own parts do not show through one another as blended ones do. */
+					if(data.order != null && data.order >= 10 && instance.source != null && target.material != null && target.material.__aceOverlay !== true) {
+
+						target.material.__aceOverlay = true;
+						target.material.needAlphaBlending = () => true;
+						target.material.needDepthPrePass = true;
+
+						if(target.material.transparencyMode !== undefined)
+							target.material.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
+					}
+
 				});
 
 				/* How much of it can be seen: 1 whole, 0 gone. Anything under 1 is drawn translucent. */
@@ -3337,6 +3446,20 @@
 
 				if(instance.data.dither === true && wanted != null)
 					attachDither(wanted);
+
+				/* An overlay of flat shapes is painted in the order it declares and does not depend on depth (see `overlayOrder`): its pieces are a few millimetres apart in a world whose numbers are not that exact. */
+				if(wanted != null && instance.data.shape != null && instance.data.order != null && instance.data.order >= 10) {
+
+					wanted.disableDepthWrite = true;
+					wanted.depthFunction = BABYLON.Constants.ALWAYS;
+
+					/* (and drawn with the blended things: Babylon draws everything opaque in a group before anything blended, whatever its order, which put an opaque picture under a dimming layer of a lower order) */
+					wanted.needAlphaBlending = () => true;
+
+					/* (a PBR material reads its own mode before it reads that) */
+					if(wanted.transparencyMode !== undefined && wanted.transparencyMode !== BABYLON.Material.MATERIAL_ALPHABLEND)
+						wanted.transparencyMode = BABYLON.Material.MATERIAL_ALPHABLEND;
+				}
 			},
 
 			onChange: (context, instance, previous) => {
@@ -3605,6 +3728,12 @@
 					material.backFaceCulling = false;
 					material.disableLighting = true;
 					material.fogEnabled = false;
+
+					if(data.order != null && data.order >= 10) {
+
+						material.disableDepthWrite = true;
+						material.depthFunction = BABYLON.Constants.ALWAYS;
+					}
 
 					plane.material = material;
 

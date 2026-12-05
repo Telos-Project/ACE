@@ -1201,10 +1201,60 @@
 			let data = instance.data;
 			let locations = sourcesOf(data.table);
 
-			if(locations.length === 0 || !Array.isArray(data.lods)) {
+			/*
+
+				A table that is a rule and not a file (`sample`): a disc of ground,
+				`radius` across from `origin`, laid out on a grid of `spacing` with each
+				place moved a random share of it, none within `inset` of the edge, each
+				turned at random and made `scale[0]` plus up to `scale[1]` bigger. It is the
+				same every time, from `seed`: grass on a floating island is a few
+				numbers, not a hundred kilobytes.
+
+			*/
+			const sampled = () => {
+
+				let sample = data.sample;
+				let spacing = sample.spacing > 0 ? sample.spacing : 3;
+				let origin = Array.isArray(sample.origin) ? sample.origin : [0, 0, 0];
+				let size = Array.isArray(sample.scale) ? sample.scale : [0.85, 0.5];
+				let reach = sample.radius - (sample.inset != null ? sample.inset : 0);
+				let hole = sample.clear > 0 ? sample.clear : 0;
+				let seed = (sample.seed != null ? Math.floor(sample.seed) : 0) + 1;
+				let list = [];
+
+				const random = () => {
+
+					seed = (seed + 0x6D2B79F5) >>> 0;
+
+					let t = seed;
+
+					t = Math.imul(t ^ (t >>> 15), t | 1);
+					t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+
+					return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+				};
+
+				for(let gz = -sample.radius; gz < sample.radius; gz += spacing) {
+
+					for(let gx = -sample.radius; gx < sample.radius; gx += spacing) {
+
+						let x = gx + random() * spacing;
+						let z = gz + random() * spacing;
+
+						if(Math.hypot(x, z) >= reach || (hole > 0 && Math.abs(x) < hole && Math.abs(z) < hole))
+							continue;
+
+						list.push(origin[0] + x, origin[1], origin[2] + z, random() * Math.PI * 2, size[0] + random() * size[1]);
+					}
+				}
+
+				return { data: new Float32Array(list).buffer, location: "sample" };
+			};
+
+			if((locations.length === 0 && !isObject(data.sample)) || !Array.isArray(data.lods)) {
 
 				ace.setState(context, instance.record, {
-					loaded: false, error: "scatter needs data.table and data.lods"
+					loaded: false, error: "scatter needs data.table (or data.sample) and data.lods"
 				});
 
 				return object;
@@ -1213,7 +1263,7 @@
 			ace.setState(context, instance.record, { loaded: false });
 
 			Promise.all([
-				fetchFirst(locations, "arrayBuffer"),
+				isObject(data.sample) && locations.length === 0 ? Promise.resolve(sampled()) : fetchFirst(locations, "arrayBuffer"),
 				Promise.all(data.lods.map(lod => loadModel(context, sourcesOf(lod.source))))
 			]).then(([table, models]) => {
 
