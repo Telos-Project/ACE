@@ -717,6 +717,230 @@
 		return { positions, indices, uvs };
 	};
 
+	/*
+
+		The gaze of a figure with a skeleton (`animation.look`: { bone, neck, range, yaw, pitch, speed }). After the clip has set the pose of the frame, the
+		neck and head are turned so that the head points at the camera (the head, not the way the clip happened to hold it: two clips hold it differently, and
+		a gaze that only added to the clip's pose would move with the clip at each change). The direction the head wants is eased, so that it does not jump;
+		how much of the turn is made (nothing, when nobody is near; nearly all, when somebody is) is eased too. The way the figure faces is taken across its
+		hips and the head may not turn from that further than `yaw` (sideways) and `pitch` (up or down), in radians; someone farther than `range` metres, or
+		nearly behind the figure, is not looked at, and the head goes back to where the clip has it.
+
+	*/
+	const gaze = (context, instance) => {
+
+		let object = instance.object, look = instance.data.look;
+		let sibling = siblingInstance(context, instance, "mesh");
+		let root = sibling != null && sibling.object != null ? sibling.object.mesh : null;
+		let scene = context.meta.scene;
+		let camera = scene.activeCamera;
+
+		if(root == null || camera == null || object.slept === true || root.getDescendants == null)
+			return;
+
+		if(object.gaze == null) {
+
+			if(sibling.source != null && sibling.object.content == null)
+				return;
+
+			let named = suffix => root.getDescendants(false).find(node => node.name.toLowerCase().endsWith(suffix));
+			let head = named((look.bone || "head").toLowerCase());
+
+			object.gaze = head == null ? false : {
+				head,
+				neck: named((look.neck || "neck").toLowerCase()),
+				feet: ["l foot", "r foot"].map(name => named(name)),
+				toes: ["l toe0", "r toe0"].map(name => named(name)),
+				thighs: ["l thigh", "r thigh"].map(name => named(name)),
+				sign: null,
+				axis: null,         // the head's own axis that points the way it faces
+				dir: null,          // the direction that it is being turned to, eased
+				weight: 0,          // how much of the turn is made, eased
+				kept: new Map()
+			};
+		}
+
+		let state = object.gaze;
+
+		if(state === false)
+			return;
+
+		/* someone far from the figure, and the head at rest: nothing to do (the cheapest test, before any joint is looked at) */
+		if(state.weight < 0.002 && BABYLON.Vector3.Distance(root.getAbsolutePosition(), camera.globalPosition) > (look.range != null ? look.range : 18) + 8)
+			return;
+
+		/* the pose that the clip gave is what the turn is made from: when the clip has not set a joint again (paused, not begun, finished) it still holds the last turn, and that is undone first */
+		[state.neck, state.head].forEach(node => {
+
+			let kept = node != null ? state.kept.get(node) : null;
+
+			if(kept != null && node.rotationQuaternion.equals(kept.set))
+				node.rotationQuaternion.copyFrom(kept.base);
+		});
+
+		/* a joint's place as the clip has just put it: the joints above it are brought up to date first (they are as of the last frame until something asks) */
+		const world = node => {
+
+			let chain = [];
+
+			for(let up = node; up != null; up = up.parent)
+				chain.push(up);
+
+			for(let index = chain.length - 1; index >= 0; index--)
+				if(chain[index].computeWorldMatrix != null)
+					chain[index].computeWorldMatrix(true);
+
+			return node.getAbsolutePosition();
+		};
+
+		let eye = camera.globalPosition;
+		let at = world(state.head).clone();
+		let range = look.range != null ? look.range : 18;
+		let toward = eye.subtract(at);
+		let reach = toward.length();
+		let wanted = null;         // the direction the head is to point, or none
+
+		if(reach < range && reach > 0.2) {
+
+			/* which way the figure faces: across its hips, turned a quarter, the way chosen once from where the toes lie from the feet; without thighs, from the feet alone */
+			let facing = null;
+			let sum = new BABYLON.Vector3(0, 0, 0);
+
+			state.feet.forEach((foot, index) => {
+
+				let toe = state.toes[index];
+
+				if(foot != null && toe != null)
+					sum.addInPlace(world(toe).subtract(world(foot)));
+			});
+
+			if(state.thighs[0] != null && state.thighs[1] != null) {
+
+				let across = world(state.thighs[1]).subtract(world(state.thighs[0]));
+				let ahead = new BABYLON.Vector3(across.z, 0, -across.x);
+
+				if(state.sign == null && sum.lengthSquared() > 1e-8)
+					state.sign = BABYLON.Vector3.Dot(ahead, sum) >= 0 ? 1 : -1;
+
+				if(state.sign != null)
+					facing = ahead.scale(state.sign);
+
+			} else
+				facing = sum;
+
+			if(facing != null)
+				facing.y = 0;
+
+			if(facing != null && facing.lengthSquared() > 1e-8) {
+
+				facing.normalize();
+
+				/* the head's own axis that points the way the figure faces, found once, from the pose it has when it is first near */
+				if(state.axis == null) {
+
+					let best = -2;
+
+					[[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].forEach(candidate => {
+
+						let local = new BABYLON.Vector3(...candidate);
+						let seen = BABYLON.Vector3.TransformNormal(local, state.head.getWorldMatrix()).normalize();
+						let value = BABYLON.Vector3.Dot(seen, facing);
+
+						if(value > best) {
+
+							best = value;
+							state.axisBest = local;
+						}
+					});
+
+					if(best > 0.6)
+						state.axis = state.axisBest;
+				}
+
+				let level = new BABYLON.Vector3(toward.x, 0, toward.z);
+				let flat = level.length();
+
+				if(flat > 1e-4 && state.axis != null) {
+
+					level.scaleInPlace(1 / flat);
+
+					let angle = Math.acos(Math.min(1, Math.max(-1, BABYLON.Vector3.Dot(facing, level))));
+					let limit = look.yaw != null ? look.yaw : 1.0;
+
+					/* nearly behind: not looked at */
+					if(angle < limit + 1.1) {
+
+						let t = angle > 1e-4 ? Math.min(1, limit / angle) : 1;
+						let direction = angle > 1e-4 ?
+							facing.scale(Math.sin((1 - t) * angle)).add(level.scale(Math.sin(t * angle))).scale(1 / Math.sin(angle)) : level;
+
+						if(angle > Math.PI - 1e-3)
+							direction = facing;
+
+						let most = look.pitch != null ? look.pitch : 0.5;
+						let tilt = Math.max(-most, Math.min(most, Math.atan2(toward.y, flat)));
+
+						wanted = new BABYLON.Vector3(direction.x * Math.cos(tilt), Math.sin(tilt), direction.z * Math.cos(tilt)).normalize();
+
+						/* beyond its limit the turn fades out instead of holding at the edge */
+						state.reach = angle <= limit ? 1 : Math.max(0, 1 - (angle - limit) / 1.1);
+					}
+				}
+			}
+		}
+
+		let dt = Math.min(0.1, scene.getEngine().getDeltaTime() / 1000);
+		let speed = look.speed != null ? look.speed : 4;
+
+		if(wanted != null) {
+
+			/* eased: the direction is carried toward the new one, not set to it */
+			state.dir = state.dir == null ? wanted : BABYLON.Vector3.Lerp(state.dir, wanted, 1 - Math.exp(-speed * dt)).normalize();
+			state.weight += (0.85 * state.reach - state.weight) * (1 - Math.exp(-speed * dt));
+
+		} else
+			state.weight += (0 - state.weight) * (1 - Math.exp(-speed * dt));
+
+		if(state.dir == null || state.weight < 0.002 || state.axis == null)
+			return;
+
+		let current = BABYLON.Vector3.TransformNormal(state.axis, state.head.getWorldMatrix()).normalize();
+		let turn = BABYLON.Quaternion.Identity();
+
+		BABYLON.Quaternion.FromUnitVectorsToRef(current, state.dir, turn);
+		BABYLON.Quaternion.SlerpToRef(BABYLON.Quaternion.Identity(), turn, state.weight, turn);
+
+		const apply = (node, share) => {
+
+			if(node == null || node.parent == null || node.rotationQuaternion == null)
+				return;
+
+			let part = BABYLON.Quaternion.Slerp(BABYLON.Quaternion.Identity(), turn, share);
+			let base = node.rotationQuaternion.clone();
+
+			world(node);
+
+			let ownWorld = BABYLON.Quaternion.Identity(), parentWorld = BABYLON.Quaternion.Identity();
+
+			node.getWorldMatrix().decompose(undefined, ownWorld);
+			node.parent.getWorldMatrix().decompose(undefined, parentWorld);
+
+			let own = new BABYLON.Matrix(), rotate = new BABYLON.Matrix(), back = new BABYLON.Matrix();
+
+			ownWorld.toRotationMatrix(own);
+			part.toRotationMatrix(rotate);
+			parentWorld.toRotationMatrix(back);
+			back.invert();
+
+			node.rotationQuaternion = BABYLON.Quaternion.FromRotationMatrix(own.multiply(rotate).multiply(back));
+			state.kept.set(node, { base, set: node.rotationQuaternion.clone() });
+			node.computeWorldMatrix(true);
+		};
+
+		apply(state.neck, 0.4);
+		apply(state.head, 0.6);
+	};
+
 	const fade = (meshes, value) => {
 
 		meshes.forEach(target => {
@@ -4349,6 +4573,20 @@
 
 				operators[11].bind(context, instance, object);
 
+				/*
+
+					`look`: the head of a figure follows the viewer. After the clip has set the pose for the frame, the neck and the
+					head are turned a little toward the camera (see `gaze`).
+
+				*/
+				if(isObject(instance.data.look) && context.meta.scene.onAfterAnimationsObservable != null) {
+
+					object.gazer = context.meta.scene.onAfterAnimationsObservable.add(() => {
+
+						try { gaze(context, instance); } catch(error) { object.gazer = null; }
+					});
+				}
+
 				return object;
 			},
 
@@ -4563,6 +4801,9 @@
 			},
 
 			onDestroy: (context, instance) => {
+
+				if(instance.object.gazer != null)
+					context.meta.scene.onAfterAnimationsObservable.remove(instance.object.gazer);
 
 				if(instance.object.fading != null)
 					instance.object.fading.out.stop();
@@ -4985,10 +5226,71 @@
 
 						} else {
 
-							let hit = describe(among(() => scene.pickWithRay(ray, predicate)));
+							/*
 
-							if(hit != null)
-								hits.push(hit);
+								A ray that is not straight down at terrain that has a height grid is walked along the grid and not tested against the
+								triangles of the chunks it crosses (a chunk is tens of thousands of triangles, with no tree to find which: a score of
+								short rays a frame, such as the ones fireballs cast ahead of themselves, cost more than all the rest). The ray is stepped
+								(about a metre), a crossing of the ground in either direction is looked for, and it is narrowed by halving; everything
+								that is not terrain is picked as before, and the nearer answers.
+
+							*/
+							let grids = type === "ray" && allowed != null && ace.adapter.groundAt != null ?
+								(context.meta.terrains || []).filter(entry => entry.object.grid != null && allowed.has(entry.key)) : [];
+
+							if(grids.length > 0) {
+
+								let terrainKeys = new Set((context.meta.terrains || []).map(entry => entry.key));
+								let other = describe(among(() => scene.pickWithRay(ray, mesh =>
+									predicate(mesh) && !terrainKeys.has(mesh.metadata?.aceEntity)
+								)));
+
+								let steps = Math.min(256, Math.max(8, Math.ceil(distance)));
+								let at = t => ace.adapter.groundAt(context, origin.x + direction.x * t, origin.z + direction.z * t, allowed, true);
+								let above = t => { let g = at(t); return g == null ? null : origin.y + direction.y * t - g.y; };
+								let last = above(0), lastT = 0, found = null;
+
+								for(let step = 1; step <= steps && found == null; step++) {
+
+									let t = distance * step / steps, now = above(t);
+
+									if(last != null && now != null && (last > 0) !== (now > 0)) {
+
+										let lo = lastT, hi = t, low = last > 0;
+
+										for(let round = 0; round < 10; round++) {
+
+											let mid = (lo + hi) / 2, value = above(mid);
+
+											if(value == null || (value > 0) === low) lo = mid; else hi = mid;
+										}
+
+										let whole = ace.adapter.groundAt(context, origin.x + direction.x * hi, origin.z + direction.z * hi, allowed);
+
+										found = {
+											target: whole.target,
+											point: [origin.x + direction.x * hi, origin.y + direction.y * hi, origin.z + direction.z * hi],
+											normal: whole.normal,
+											distance: hi
+										};
+									}
+
+									last = now;
+									lastT = t;
+								}
+
+								let best = other != null && (found == null || other.distance <= found.distance) ? other : found;
+
+								if(best != null)
+									hits.push(best);
+
+							} else {
+
+								let hit = describe(among(() => scene.pickWithRay(ray, predicate)));
+
+								if(hit != null)
+									hits.push(hit);
+							}
 						}
 
 					} else {

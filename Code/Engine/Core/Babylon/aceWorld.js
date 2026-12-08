@@ -3551,7 +3551,7 @@
 			const minimum = (cover.minimum != null ? cover.minimum : 3) * 1000;
 			const timeout = (cover.timeout != null ? cover.timeout : 60) * 1000;
 
-			let quiet = 0, warming = 0;      // (0 not begun, 1 under way, 2 done)
+			let quiet = 0, warming = 0, latched = false;      // (0 not begun, 1 under way, 2 done)
 
 			const timer = root.setInterval(() => {
 
@@ -3573,7 +3573,7 @@
 					}
 
 					if(st.queued > 0) waiting++;
-					if(st.error) status.textContent = "problem: " + st.error;
+					if(st.error) status.textContent = "Problem: " + st.error;
 				});
 
 				let terrainRecord = context.resolved.components.find(component => component.type === "terrain");
@@ -3585,8 +3585,11 @@
 				if(total > 0)
 					bar.style.width = Math.round(100 * done / total) + "%";
 
-				if(!status.textContent.startsWith("problem"))
-					status.textContent = ready ? (cover.ready || "") : (cover.status || "") + (cover.status ? "  " : "") + done + " of " + total;
+				/* once the world has been seen to be ready the words for it stay (a moment of something waiting again must not take them away and bring them back) */
+				latched = latched || ready;
+
+				if(!status.textContent.startsWith("Problem"))
+					status.textContent = latched ? (cover.ready || "") : (cover.status || "") + (cover.status ? ": " : "") + done + " of " + total + ".";
 
 				if(quiet >= 8 && root.performance.now() - started > minimum && warming < 2 && root.performance.now() - started < timeout) {
 
@@ -3594,7 +3597,6 @@
 					if(warming === 0) {
 
 						warming = 1;
-						status.textContent = "";
 
 						let limit = cover.warm != null ? cover.warm * 1000 : 6000;
 
@@ -3606,10 +3608,38 @@
 
 				if((quiet >= 8 && root.performance.now() - started > minimum) || root.performance.now() - started > timeout) {
 
-					overlay.style.transition = "opacity 1.2s";
-					overlay.style.opacity = 0;
 					root.clearInterval(timer);
-					root.setTimeout(() => overlay.remove(), 1400);
+
+					const leave = () => {
+
+						overlay.style.transition = "opacity 1.2s";
+						overlay.style.opacity = 0;
+						overlay.style.pointerEvents = "none";
+						root.setTimeout(() => overlay.remove(), 1400);
+					};
+
+					/*
+						A cover with `start` waits for a click on a button: a browser will not play sound until the page has been
+						clicked or a key pressed, and a world that was made without that would be silent when it was shown.
+					*/
+					if(typeof cover.start === "string") {
+
+						bar.style.width = "100%";
+						status.textContent = "";
+
+						let button = make("button", "pointer-events:auto;cursor:pointer;margin-top:1.6em;padding:.55em 2.4em;font-size:20px;letter-spacing:.2em;font-weight:700;background:transparent;border:1px solid " +
+							(cover.color || "#fff") + ";border-radius:6px;color:" + (cover.color || "#fff") + ";font-family:" + (cover.titleFont ? "\"" + cover.titleFont + "\"," : "") + "serif", cover.start);
+
+						button.addEventListener("click", leave);
+						overlay.style.pointerEvents = "auto";
+						overlay.appendChild(button);
+						status.textContent = cover.done || "";
+
+						if(button.focus != null)
+							button.focus();
+
+					} else
+						leave();
 				}
 
 			}, 250);
