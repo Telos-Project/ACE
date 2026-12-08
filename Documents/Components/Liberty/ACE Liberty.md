@@ -616,7 +616,7 @@ Playback of named clips supplied by a mesh in the same entity, or by `source`.
 | blend | number | 0 | Seconds over which a change of `clip` is mixed rather than switched; see below |
 | weight | number | 1 | Blend weight when several animation components are active |
 | range | number | 600 | Metres. The clip is paused while the entity is switched off, behind the viewer or farther than this from it, and goes on from where it was when it is seen again |
-| look | object | — | `{ bone, neck, range, yaw, pitch, speed }`. After the clip has set the pose of the frame, the figure's head follows the camera. `bone` and `neck` are the ends of the names of the head's and the neck's joints ("head" and "neck"); the way the figure faces is taken from its hips (across from the joint `l thigh` to `r thigh`, turned a quarter, the way chosen once from where the toes, `l toe0` and `r toe0`, lie from the feet, `l foot` and `r foot`; a figure without thighs is read from its feet alone). The joints are brought up to date as the clip has just left them before they are read, and the turn is added to the pose the clip gave, so that nothing builds up from frame to frame. The head is made to point at the viewer (not to move as far as would be needed from the clip's pose: two clips hold the head differently, and a gaze that only added to the clip's pose would jump when the clip changed): the direction it is to point is limited to `yaw` (sideways from the way the figure faces, radians, 1) and `pitch` (up or down, 0.5), eased at `speed` (4) per second, and 85% of the turn to it is made (the neck 40% of that and the head 60%), the share eased in and out with the viewer's coming and going. The axis of the head that points the way it faces is found once. A viewer farther than `range` metres (18), or nearly behind the figure, is not looked at, and the head returns to the clip's |
+| look | object | — | `{ bone, neck, range, yaw, pitch, speed, clips }`. After the clip has set the pose of the frame, the figure's head follows the camera. `bone` and `neck` are the ends of the names of the head's and the neck's joints ("head" and "neck"); the way the figure faces is taken from its hips (across from the joint `l thigh` to `r thigh`, turned a quarter, the way chosen once from where the toes, `l toe0` and `r toe0`, lie from the feet, `l foot` and `r foot`; a figure without thighs is read from its feet alone). The joints are brought up to date as the clip has just left them before they are read, and the turn is added to the pose the clip gave, so that nothing builds up from frame to frame. The head is made to point at the viewer (not to move as far as would be needed from the clip's pose: two clips hold the head differently, and a gaze that only added to the clip's pose would jump when the clip changed): the direction it is to point is limited to `yaw` (sideways from the way the figure faces, radians, 1) and `pitch` (up or down, 0.5), eased at `speed` (4) per second, and 85% of the turn to it is made (the neck 40% of that and the head 60%), the share eased in and out with the viewer's coming and going. The axis of the head that points the way it faces is found once. A viewer farther than `range` metres (18), or nearly behind the figure, is not looked at, and the head returns to the clip's; with `clips` (a list of words), the figure looks only while the clip that plays has one of them in its name (`["Idle"]`: a person who walks looks where they go) |
 | range | vec2 | — | Sub-range of the clip, in seconds |
 | play | boolean | — | *Consumable.* |
 | stop | boolean | — | *Consumable.* |
@@ -684,6 +684,7 @@ result is written.
 | shape | object | — | For "shape" and "overlap": `{ shape, size }` as per collider. For an overlap sphere, `size` is the radius |
 | tags | string[] | — | Restrict the answer to entities carrying any of these tags (§2.2.1); omit to accept anything |
 | limit | integer | 1 | Maximum hits to return; 0 for unlimited |
+| self | boolean | false | For `"overlap"`: also answer the entity that asks, and its descendants |
 | continuous | boolean | false | Answer every frame rather than once |
 | every | integer | 1 | With `continuous`: answer only every this many frames, each query on a frame of its own, and not at once when its aim is changed. For probes that need not be as fresh as the frame |
 | surfaces | string | — | `"all"`: a ray aimed straight down at a terrain also tests the other ground meshes (a roof, a floor, a bridge), and the higher surface that is nearer the ray's start wins. Without it such a ray is answered from the terrain alone, which is much cheaper. Starting the ray just above a head, with `"all"`, finds the floor under a roof and not the roof |
@@ -702,7 +703,7 @@ Only things that are drawn answer: an entity that is switched off (§2.2.2) answ
 along a horizontal heading **d** from it as `-(d.x * n.x + d.z * n.z) / n.y`, which is what makes a
 surface-relative rate of travel expressible.
 
-For `type: "overlap"`, every entity within the radius is answered rather than those along a line.
+For `type: "overlap"`, every entity within the radius is answered rather than those along a line. An overlap does not answer the entity that asks, nor any entity below it in the tree (a person tagged `solid` would otherwise stand in themselves), unless `self` is true.
 `point` is the nearest point on the other body, `distance` is how far that lies from the query
 centre, and `normal` points from that point back toward the centre — so a document separates two
 bodies by moving along `normal` by `radius - distance`. Where the centre lies inside the other body
@@ -990,6 +991,10 @@ changes, cutting off whatever was being said, and an empty text is silence. A li
 `revision` changes, so a document that says the same words twice changes it twice. Which voices
 exist, and how good they are, belongs to the machine the game runs on.
 
+A line may have a recording: `sources` is a list of locations of one, tried in order, and the first that can be played is played in place of the machine's voice, which says the line only if none can (the
+file is not there, or the browser will not play it yet). A location that has failed once is not tried again. A game can keep its recordings as files named for the person and the number of the line and put the
+locations in `sources` when it says the line; one without a recording is said as it always was.
+
 **data**
 
 | Field | Type | Default | Meaning |
@@ -999,6 +1004,7 @@ exist, and how good they are, belongs to the machine the game runs on.
 | lang | string | "en" | Language prefix of the voices to choose from |
 | voice | string \| integer | — | Part of a voice's name ("Zira"), or the nth of the voices of the language |
 | pitch, rate, volume | number | 1 | |
+| sources | string[] | — | Locations of recordings of `text`, in the order they are tried (see above) |
 | mute | boolean | false | |
 
 **state**
@@ -1006,7 +1012,7 @@ exist, and how good they are, belongs to the machine the game runs on.
 | Field | Type | Meaning |
 |---|---|---|
 | supported | boolean | The machine can speak |
-| speaking | boolean | A line is being said |
+| speaking | boolean | A line is being said (by a recording or by the machine) |
 | voices | integer | Voices the machine has (which may arrive after the first frame) |
 
 ### 2.3.23 - storage

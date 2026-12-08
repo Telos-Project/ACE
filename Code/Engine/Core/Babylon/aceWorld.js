@@ -2285,6 +2285,11 @@
 		`voice` is a part of a voice's name ("Zira"), or the number of the nth
 		voice in the language; `pitch` and `rate` shape it.
 
+		`sources` is a list of locations of a recording of the line, tried in
+		order: the first that can be played is played, in place of the host's
+		voice, which says the line only if none can (the file is not there, or
+		cannot be played yet). A location that failed is not tried again.
+
 	*/
 	const speech = {
 
@@ -2300,21 +2305,93 @@
 				voices: synth != null ? synth.getVoices().length : 0
 			});
 
-			return { synth };
+			return { synth, audio: null, token: 0, missing: new Set() };
 		},
 
 		onChange: (context, instance, previous) => {
 
-			let synth = instance.object.synth;
+			let object = instance.object;
+			let synth = object.synth;
 			let data = instance.data;
 
-			if(synth == null || data.revision === previous.data.revision)
+			if(data.revision === previous.data.revision)
 				return;
 
-			synth.cancel();
+			/* what was being said, by recording or by voice, is stopped, and whatever was on its way to being said is let go */
+			let token = ++object.token;
+
+			if(object.audio != null) {
+
+				object.audio.pause();
+				object.audio = null;
+			}
+
+			if(synth != null)
+				synth.cancel();
 
 			if(typeof data.text !== "string" || data.text === "" || data.mute === true)
 				return;
+
+			const say = () => {
+
+				if(synth == null || token !== object.token)
+					return;
+
+				speak();
+			};
+
+			let sources = (Array.isArray(data.sources) ? data.sources : []).filter(
+				location => typeof location === "string" && !object.missing.has(location)
+			);
+
+			const attempt = index => {
+
+				if(token !== object.token)
+					return;
+
+				if(index >= sources.length || typeof root.Audio !== "function")
+					return say();
+
+				let audio = new root.Audio();
+				let settled = false;
+
+				audio.preload = "auto";
+				audio.volume = data.volume != null ? Math.min(1, Math.max(0, data.volume)) : 1;
+
+				audio.addEventListener("error", () => {
+
+					if(settled)
+						return;
+
+					settled = true;
+					object.missing.add(sources[index]);
+					attempt(index + 1);
+
+				}, { once: true });
+
+				audio.addEventListener("canplay", () => {
+
+					if(settled || token !== object.token)
+						return;
+
+					settled = true;
+					object.audio = audio;
+
+					/* a browser that will not play it yet (nothing has been clicked) lets the host's voice say it */
+					audio.play().catch(() => {
+
+						if(object.audio === audio)
+							object.audio = null;
+
+						say();
+					});
+
+				}, { once: true });
+
+				audio.src = sources[index];
+			};
+
+			const speak = () => {
 
 			let utterance = new root.SpeechSynthesisUtterance(data.text);
 			let language = data.lang != null ? data.lang : "en";
@@ -2345,18 +2422,28 @@
 				utterance.voice = chosen;
 
 			synth.speak(utterance);
+			};
+
+			attempt(0);
 		},
 
 		onUpdate: (context, instance) => {
 
 			let synth = instance.object.synth;
+			let audio = instance.object.audio;
 
 			ace.setState(context, instance.record, {
-				speaking: synth != null && synth.speaking === true
+				speaking: (synth != null && synth.speaking === true) ||
+					(audio != null && audio.paused === false && audio.ended === false)
 			});
 		},
 
 		onDestroy: (context, instance) => {
+
+			instance.object.token++;
+
+			if(instance.object.audio != null)
+				instance.object.audio.pause();
 
 			if(instance.object.synth != null)
 				instance.object.synth.cancel();

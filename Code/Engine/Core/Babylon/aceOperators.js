@@ -800,7 +800,10 @@
 		let reach = toward.length();
 		let wanted = null;         // the direction the head is to point, or none
 
-		if(reach < range && reach > 0.2) {
+		/* with `clips`, the figure looks only while the clip that plays has one of these in its name (so that a person who is walking looks where they are going, and looks at the viewer when they stop) */
+		let clipOk = !Array.isArray(look.clips) || look.clips.some(name => String(instance.data.clip != null ? instance.data.clip : "").includes(name));
+
+		if(reach < range && reach > 0.2 && clipOk) {
 
 			/* which way the figure faces: across its hips, turned a quarter, the way chosen once from where the toes lie from the feet; without thighs, from the feet alone */
 			let facing = null;
@@ -5045,6 +5048,37 @@
 						Array.isArray(data.shape?.size) ? data.shape.size[0] :
 						data.distance != null ? data.distance : 1;
 
+					/* An overlap does not find the entity that asks, nor anything that is part of it (a person who is tagged solid would otherwise stand in themselves). */
+					let ownKey = null, ownPath = null;
+
+					try { ownPath = JSON.parse(String(instance.entityKey)); } catch(error) { ownPath = null; }
+
+					const ownMesh = mesh => {
+
+						if(ownPath == null || data.self === true)
+							return false;
+
+						let path = mesh.metadata?.aceEntity;
+
+						if(path == null)
+							return false;
+
+						if(path === ownKey)
+							return true;
+
+						try {
+
+							let parts = JSON.parse(path);
+
+							return Array.isArray(parts) && parts.length >= ownPath.length &&
+								ownPath.every((part, index) => parts[index] === part);
+
+						} catch(error) {
+
+							return false;
+						}
+					};
+
 					pool.forEach(mesh => {
 
 						if(mesh.isEnabled() === false)
@@ -5055,6 +5089,9 @@
 
 							return;
 						}
+
+						if(ownMesh(mesh))
+							return;
 
 						if(mesh.metadata?.aceEntity == null ||
 							mesh.getTotalVertices == null ||
