@@ -1073,7 +1073,7 @@ high. Each puff looks like a sphere lit from the sun with its edge eaten away by
 toward the top of its cloud. The field is laid out around the viewer from where each cell is (so
 the sky is always the same for a given seed) and drifts with the wind as a whole; the far cells are a
 few big puffs each. A puff the viewer is in or near fades out, so passing through is a thickening of
-the air.
+the air. Several fields (at different heights, with different winds and spins) may be in one world: they are drawn, the one after the other, in the order of how far the middle of each is from the viewer's height, the farthest first, and the puffs of each far to near.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -1083,6 +1083,9 @@ the air.
 | cell | number | 1500 | Metres between clouds, about |
 | range | number | 12500 | How far out clouds are made |
 | wind | vec2 | [6,2.5] | Drift in metres per second |
+| spin | number | 0 | Radians a second that the whole field is turned about `centre`: it swirls, the farther puffs going faster (a negative value is the other way). Fields at different heights with different spins move against one another |
+| centre | vec2 | [0,0] | The x and z that `spin` turns about |
+| clear | string | — | A tag: puffs give way to the meshes of the entities that have it, so that none cuts into one (they thin to nothing before they reach it). The nearest sixteen are kept clear of, looked for a few times a second |
 | seed | integer | 7 | Which sky |
 | lit, shade | color | | Sunlit and shadowed colours |
 | opacity | number | 1 | Greatest opacity of a puff |
@@ -1124,7 +1127,7 @@ sees where the body now is.
 **What is solid to it** is what the document already says is solid, near the body and only there:
 
 - a terrain, while its entity is switched on, as the surface its heights describe;
-- any mesh whose entity is tagged `solid` or `ground`, as its triangles in the world;
+- any mesh whose entity is tagged `solid` or `ground`, as its triangles in the world; one whose entity is also tagged `moving` is carried: its shape is made as it is before the mesh's own turn and place, and the body is put where the mesh is, every frame, as an `obstacle` is (so a rock that drifts and turns is as solid where it goes as it was where it began);
 - a person (a mesh with a skeleton) as a capsule round their bounds, standing where they stand;
 - the trunks and crowns of a scatter that has `collide`, for the instances nearest;
 - anything that has an `obstacle` (§2.3.30), where it is now.

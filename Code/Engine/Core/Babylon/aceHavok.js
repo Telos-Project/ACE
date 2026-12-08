@@ -245,13 +245,36 @@
 			let flip = mesh.getWorldMatrix().determinant() < 0;
 			let moved = new Float32Array(positions.length);
 
+			/*
+				A mesh whose entity is tagged `moving` is carried: its shape is made as it is before the mesh's own turn and place (only its size
+				is applied) and the body is put where the mesh is, and made to follow it (see `follow`).
+			*/
+			let key = mesh.metadata != null ? mesh.metadata.aceEntity : null;
+			let carried = key != null && tagged(context, ["moving"]).has(key);
+			let place = new BABYLON.Vector3(), turn = new BABYLON.Quaternion(), size = new BABYLON.Vector3(1, 1, 1);
+
+			if(carried) {
+
+				mesh.getWorldMatrix().decompose(size, turn, place);
+				flip = size.x * size.y * size.z < 0;
+			}
+
 			for(let at = 0; at < positions.length; at += 3) {
 
 				let x = positions[at], y = positions[at + 1], z = positions[at + 2];
 
-				moved[at] = x * matrix[0] + y * matrix[4] + z * matrix[8] + matrix[12];
-				moved[at + 1] = x * matrix[1] + y * matrix[5] + z * matrix[9] + matrix[13];
-				moved[at + 2] = x * matrix[2] + y * matrix[6] + z * matrix[10] + matrix[14];
+				if(carried) {
+
+					moved[at] = x * size.x;
+					moved[at + 1] = y * size.y;
+					moved[at + 2] = z * size.z;
+
+				} else {
+
+					moved[at] = x * matrix[0] + y * matrix[4] + z * matrix[8] + matrix[12];
+					moved[at + 1] = x * matrix[1] + y * matrix[5] + z * matrix[9] + matrix[13];
+					moved[at + 2] = x * matrix[2] + y * matrix[6] + z * matrix[10] + matrix[14];
+				}
 			}
 
 			let triangles = indices;
@@ -279,10 +302,17 @@
 
 			let shape = new BABYLON.PhysicsShapeMesh(proxy, scene);
 			let node = new BABYLON.TransformNode("havok.mesh", scene);
-			let body = new BABYLON.PhysicsBody(node, BABYLON.PhysicsMotionType.STATIC, false, scene);
+
+			if(carried) {
+
+				node.position.copyFrom(place);
+				node.rotationQuaternion = turn.clone();
+			}
+
+			let body = new BABYLON.PhysicsBody(node, carried ? BABYLON.PhysicsMotionType.ANIMATED : BABYLON.PhysicsMotionType.STATIC, false, scene);
 
 			body.shape = shape;
-			w.meshes.set(mesh.uniqueId, { body, shape, node, mesh, proxy });
+			w.meshes.set(mesh.uniqueId, { body, shape, node, mesh, proxy, carried, size: carried ? [size.x, size.y, size.z] : null });
 
 		} catch(error) {
 
@@ -428,6 +458,27 @@
 		return pending;
 	};
 
+	/* A carried body (a mesh tagged `moving`) is put where its mesh is, each frame, as a body that is moved and not pushed. */
+	const follow = w => {
+
+		w.meshes.forEach(entry => {
+
+			if(!entry.carried || entry.mesh.isDisposed())
+				return;
+
+			let place = new BABYLON.Vector3(), turn = new BABYLON.Quaternion(), size = new BABYLON.Vector3();
+
+			entry.mesh.computeWorldMatrix(true);
+			entry.mesh.getWorldMatrix().decompose(size, turn, place);
+
+			if(typeof entry.body.setTargetTransform === "function")
+				entry.body.setTargetTransform(place, turn);
+
+			entry.node.position.copyFrom(place);
+			entry.node.rotationQuaternion.copyFrom(turn);
+		});
+	};
+
 	/*
 
 		The whole of it, near a point. `force` builds everything at once (a
@@ -438,6 +489,7 @@
 	const stream = (context, w, centre, force, urgent) => {
 
 		syncTerrains(context, w);
+		follow(w);
 
 		if(force || urgent || context.frame - w.ticked >= 2) {
 

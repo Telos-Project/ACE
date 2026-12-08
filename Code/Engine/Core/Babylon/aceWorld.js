@@ -3089,6 +3089,9 @@
 		uniform vec3 camRight;
 		uniform vec3 camUp;
 		uniform vec3 drift;
+		uniform float spin;
+		uniform vec2 spinAt;
+		uniform vec4 clearAt[16];
 		uniform float base;
 		uniform float tall;
 		varying vec2 vP;
@@ -3096,9 +3099,20 @@
 		varying float vHeight;
 		varying float vDist;
 		varying float vSize;
+		varying float vFade;
 		void main(void) {
 			float size = world0.x;
 			vec3 centre = world3.xyz + drift;
+			float cs = cos(spin), sn = sin(spin);
+			vec2 rel = centre.xz - spinAt;
+			centre.xz = vec2(rel.x * cs - rel.y * sn, rel.x * sn + rel.y * cs) + spinAt;
+			/* a puff gives way to what is to be kept clear of cloud (a rock): it is gone where it would cut into it, and the more so the larger it is */
+			float fade = 1.0;
+			for(int i = 0; i < 16; i++) {
+				vec4 s = clearAt[i];
+				if(s.w > 0.0) fade = min(fade, smoothstep(0.0, size * 0.9 + 30.0, distance(centre, s.xyz) - s.w - size * 0.75));
+			}
+			vFade = fade;
 			vec3 corner = centre + (camRight * position.x + camUp * position.y) * size;
 			vP = position.xy;
 			vSeed = world3.w;
@@ -3116,6 +3130,7 @@
 		varying float vHeight;
 		varying float vDist;
 		varying float vSize;
+		varying float vFade;
 		uniform vec3 camPos;
 		uniform vec3 sunView;
 		uniform vec3 sunColor;
@@ -3150,7 +3165,7 @@
 			// near: a puff the viewer is in or near gives way; far: it thins into the haze
 			float nearFade = smoothstep(vSize * 0.12, vSize * 0.9, vDist);
 			float farFade = 1.0 - smoothstep(6500.0, 9500.0, vDist);
-			alpha *= nearFade * farFade * opacity;
+			alpha *= nearFade * farFade * opacity * vFade;
 			if (alpha < 0.004) discard;
 
 			float fog = 1.0 - exp(-pow(vDist * fogDensity, 2.0));
@@ -3336,7 +3351,7 @@
 				{
 					attributes: ["position", "world0", "world1", "world2", "world3"],
 					uniforms: [
-						"viewProjection", "camPos", "camRight", "camUp", "drift", "base", "tall", "sunView", "sunColor",
+						"viewProjection", "camPos", "camRight", "camUp", "drift", "spin", "spinAt", "clearAt", "base", "tall", "sunView", "sunColor",
 						"fogColor", "fogDensity", "time", "opacity", "litColor", "shadeColor"
 					],
 					samplers: ["cloudMap"]
@@ -3392,6 +3407,31 @@
 			let drift = new BABYLON.Vector3(wind[0] * seconds, 0, wind[1] * seconds);
 			let cell = data.cell != null ? data.cell : 1500;
 			let fx = eye.x - drift.x, fz = eye.z - drift.z;
+
+			/*
+				`spin` (radians a second, about `centre`, [x, z]): the whole field is turned about the centre, which makes it swirl, a puff at a greater distance going faster.
+				The field is laid out in its own frame, so the viewer's place in it is the viewer's place turned back by as much.
+			*/
+			let angle = 0, pivot = Array.isArray(data.centre) ? data.centre : [0, 0];
+
+			if(typeof data.spin === "number" && data.spin !== 0) {
+
+				angle = (data.spin * seconds) % (Math.PI * 2);
+
+				let cs = Math.cos(angle), sn = Math.sin(angle);
+				let ex = eye.x - pivot[0], ez = eye.z - pivot[1];
+
+				fx = ex * cs + ez * sn + pivot[0] - drift.x;
+				fz = -ex * sn + ez * cs + pivot[1] - drift.z;
+			}
+
+			/*
+				Fields are drawn one after another, and the puffs of each far to near, but the fields among themselves in no order that is the sky's (all of them hang from the same place, so they tie, and the one that was made
+				first is drawn first, whatever is nearer): the nearer deck would be drawn under a farther one. A field is drawn after those whose middle is farther from the viewer's height than its own.
+			*/
+			let middle = (data.altitude != null ? data.altitude : 1400) + (data.thickness != null ? data.thickness : 520) * 0.4;
+
+			object.mesh.alphaIndex = 8 + 1 / (1 + Math.abs(eye.y - middle) / 400);
 
 			object.mesh.setEnabled(env.fogDensity < 0.004);
 
@@ -3450,7 +3490,50 @@
 			material.setVector3("camPos", eye);
 			material.setVector3("camRight", right);
 			material.setVector3("camUp", up);
+			/* what is to be kept clear (`clear`: a tag, such as "moving"): the bounds of every mesh of an entity that has it, the nearest sixteen, looked for a few times a second */
+			if(typeof data.clear === "string") {
+
+				if(object.spheres == null || context.frame % 6 === 0) {
+
+					if(object.clearKeys == null || object.clearCount !== context.resolved.entities.length) {
+
+						object.clearKeys = new Set(context.resolved.entities.filter(entity => entity.tags.includes(data.clear)).map(entity => entity.key));
+						object.clearCount = context.resolved.entities.length;
+					}
+
+					let found = [];
+
+					scene.meshes.forEach(mesh => {
+
+						let key = mesh.metadata != null ? mesh.metadata.aceEntity : null;
+
+						if(key == null || !object.clearKeys.has(key) || !mesh.isEnabled() || mesh.getTotalVertices() === 0)
+							return;
+
+						let sphere = mesh.getBoundingInfo().boundingSphere;
+
+						found.push({ x: sphere.centerWorld.x, y: sphere.centerWorld.y, z: sphere.centerWorld.z, r: sphere.radiusWorld, d: BABYLON.Vector3.DistanceSquared(sphere.centerWorld, eye) });
+					});
+
+					found.sort((a, b) => a.d - b.d);
+
+					let list = new Float32Array(64);
+
+					found.slice(0, 16).forEach((f, index) => { list[index * 4] = f.x; list[index * 4 + 1] = f.y; list[index * 4 + 2] = f.z; list[index * 4 + 3] = f.r; });
+					object.spheres = list;
+				}
+
+				material.setArray4("clearAt", object.spheres);
+
+			} else if(object.spheres == null) {
+
+				object.spheres = new Float32Array(64);
+				material.setArray4("clearAt", object.spheres);
+			}
+
 			material.setVector3("drift", drift);
+			material.setFloat("spin", angle);
+			material.setVector2("spinAt", new BABYLON.Vector2(pivot[0], pivot[1]));
 			material.setVector3("sunView", new BABYLON.Vector3(
 				BABYLON.Vector3.Dot(env.sunDir, right),
 				BABYLON.Vector3.Dot(env.sunDir, up),
