@@ -190,8 +190,10 @@
 				body.shape = shape;
 				w.terrains.set(entry.key, { body, shape, node, object });
 
-			} else if(!on && have != null) {
+			} else if(!on && have != null && have.object === object) {
 
+				/* only its own body: a terrain that was let go and brought in again (an island, or the crater) has the same key, and its old entry is
+				   still in the list, so that it would take the new body away every frame, and put it back with the entry after it */
 				drop(have);
 				w.terrains.delete(entry.key);
 			}
