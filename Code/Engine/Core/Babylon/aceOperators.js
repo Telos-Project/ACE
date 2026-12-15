@@ -318,6 +318,69 @@
 			return;
 		}
 
+		/* a live stream, not a file: heard as it arrives (from the speaker's place, if the sound is spatial) */
+		if(sources[0].startsWith("stream:") && hasDOM) {
+
+			object.started = true;
+			object.live = { element: null, nodes: null };
+			ace.setState(context, instance.record, { loaded: false, playing: false, source: sources[0], error: null });
+
+			object.unwatch = ace.streams.watch(sources[0], stream => {
+
+				let live = object.live;
+
+				if(live.nodes != null) {
+
+					try { live.nodes.source.disconnect(); live.nodes.panner.disconnect(); } catch(error) { }
+
+					live.nodes = null;
+				}
+
+				if(live.element != null) {
+
+					live.element.pause();
+					live.element.srcObject = null;
+					live.element = null;
+				}
+
+				if(stream == null || stream.getAudioTracks().length === 0 || object.disposed) {
+
+					ace.setState(context, instance.record, { loaded: false, playing: false });
+					return;
+				}
+
+				/* (an audio element holds the stream open in browsers that will not pull from one that has none; it is silent when the sound goes by the panner) */
+				let element = root.document.createElement("audio");
+
+				element.srcObject = stream;
+				element.autoplay = true;
+				element.volume = data.spatial === true ? 0 : Math.min(1, Math.max(0, data.volume != null ? data.volume : 1));
+				element.play().catch(() => { });
+				live.element = element;
+
+				let engine = audioEngine(), audio = engine != null ? engine.audioContext : null;
+
+				if(data.spatial === true && audio != null) {
+
+					let panner = audio.createPanner(), gain = audio.createGain(), source = audio.createMediaStreamSource(stream);
+
+					panner.panningModel = "HRTF";
+					panner.distanceModel = "inverse";
+					panner.refDistance = Array.isArray(data.distance) ? data.distance[0] : 1;
+					panner.maxDistance = Array.isArray(data.distance) ? data.distance[1] : 100;
+					gain.gain.value = data.volume != null ? data.volume : 1;
+					source.connect(panner);
+					panner.connect(gain);
+					gain.connect(audio.destination);
+					live.nodes = { source, panner, gain, audio };
+				}
+
+				ace.setState(context, instance.record, { loaded: true, playing: true });
+			});
+
+			return;
+		}
+
 		object.started = true;
 
 		ace.setState(context, instance.record, {
@@ -1388,6 +1451,45 @@
 
 		return best;
 	};
+
+	/*
+
+		Live streams (ACE Liberty 2.3.33): what a `socket` receives is not in the document but a thing that can be
+		named, `stream:<path>#<name>`, and wherever a sound or a picture takes a location this may be one. The socket
+		puts the MediaStream here under that name (and, for a stream from a peer, under the same with `@<peer>` after
+		the name, and under the name alone for the latest); a sound or a texture that names one watches for it, and is given it
+		when it comes and whenever it is replaced, or taken away (null).
+
+	*/
+	if(ace.streams == null) {
+
+		const streams = { map: { }, watchers: { } };
+
+		ace.streams = {
+
+			get: location => streams.map[location] || null,
+
+			set: (location, stream) => {
+
+				if(stream == null)
+					delete streams.map[location];
+				else
+					streams.map[location] = stream;
+
+				(streams.watchers[location] || []).slice().forEach(watcher => watcher(stream || null));
+			},
+
+			watch: (location, watcher) => {
+
+				(streams.watchers[location] = streams.watchers[location] || []).push(watcher);
+
+				if(streams.map[location] != null)
+					watcher(streams.map[location]);
+
+				return () => { streams.watchers[location] = (streams.watchers[location] || []).filter(candidate => candidate !== watcher); };
+			}
+		};
+	}
 
 	/* Babylon exposes the audio engine statically, on different classes by version. */
 	const audioEngine = () =>
@@ -2801,8 +2903,32 @@
 
 						if(object.owned[slot] == null) {
 
+							/* A live picture (a stream that a socket receives, ACE Liberty 2.3.33): a video element that is given the stream when it comes. */
+							if(value.startsWith("stream:") && hasDOM) {
+
+								let element = root.document.createElement("video");
+
+								element.muted = true;
+								element.playsInline = true;
+								element.autoplay = true;
+
+								object.owned[slot] = new BABYLON.VideoTexture(
+									instance.path.join(".") + "." + slot, element, context.meta.scene,
+									false, false, BABYLON.Texture.BILINEAR_SAMPLINGMODE,
+									{ autoPlay: true, loop: false, muted: true, autoUpdateTexture: true }
+								);
+
+								object.watches = object.watches || [];
+								object.watches.push(ace.streams.watch(value, stream => {
+
+									element.srcObject = stream;
+
+									if(stream != null)
+										element.play().catch(() => { });
+								}));
+
 							/* A moving picture is a video file, played over and over without sound. */
-							if(/\.(webm|mp4|ogv|m4v)(\?.*)?$/i.test(value)) {
+							} else if(/\.(webm|mp4|ogv|m4v)(\?.*)?$/i.test(value)) {
 
 								object.owned[slot] = new BABYLON.VideoTexture(
 									instance.path.join(".") + "." + slot, [value], context.meta.scene,
@@ -2923,6 +3049,8 @@
 			},
 
 			onDestroy: (context, instance) => {
+
+				(instance.object.watches || []).forEach(unwatch => unwatch());
 
 				Object.values(
 					instance.object.owned != null ? instance.object.owned : { }
@@ -4533,6 +4661,44 @@
 
 			onUpdate: (context, instance) => {
 
+				let live = instance.object.live;
+
+				if(live != null) {
+
+					let data = instance.data;
+
+					if(live.element != null && data.spatial !== true)
+						live.element.volume = Math.min(1, Math.max(0, data.volume != null ? data.volume : 1));
+
+					if(live.nodes != null) {
+
+						let at = nodeFor(context, instance.entity).getAbsolutePosition(), camera = context.meta.scene.activeCamera, audio = live.nodes.audio;
+
+						live.nodes.panner.positionX.value = at.x;
+						live.nodes.panner.positionY.value = at.y;
+						live.nodes.panner.positionZ.value = at.z;
+						live.nodes.gain.gain.value = data.volume != null ? data.volume : 1;
+
+						if(camera != null && audio.listener.positionX != null) {
+
+							let place = camera.globalPosition || camera.position, ahead = camera.getForwardRay != null ? camera.getForwardRay(1).direction : null;
+
+							audio.listener.positionX.value = place.x;
+							audio.listener.positionY.value = place.y;
+							audio.listener.positionZ.value = place.z;
+
+							if(ahead != null) {
+
+								audio.listener.forwardX.value = ahead.x;
+								audio.listener.forwardY.value = ahead.y;
+								audio.listener.forwardZ.value = ahead.z;
+							}
+						}
+					}
+
+					return;
+				}
+
 				/* An engine that arrives late is still an engine. */
 				if(!instance.object.started) {
 
@@ -4557,6 +4723,18 @@
 			onDestroy: (context, instance) => {
 
 				instance.object.disposed = true;
+
+				if(instance.object.unwatch != null)
+					instance.object.unwatch();
+
+				if(instance.object.live != null) {
+
+					if(instance.object.live.element != null)
+						instance.object.live.element.pause();
+
+					if(instance.object.live.nodes != null)
+						try { instance.object.live.nodes.source.disconnect(); instance.object.live.nodes.panner.disconnect(); } catch(error) { }
+				}
 
 				if(instance.object.sound != null) {
 

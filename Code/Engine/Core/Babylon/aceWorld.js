@@ -13,6 +13,9 @@
 		particles  A particle emitter.
 		speech     A voice, through the host's speech synthesis.
 		storage    A value the host keeps between sessions.
+		http       A request to the network, and its answer.
+		command    A command run on the machine (where the game is a program), and what it printed.
+		socket     A connection that stays open: messages both ways, and live sound and pictures.
 		water      The sea: depth-coloured, foamed, rippled, seen from both sides.
 		clouds     Clouds: heaps of lit puffs in three dimensions.
 
@@ -2516,6 +2519,1369 @@
 		}
 	};
 
+	// ================================================================ http, command and socket
+
+	/*
+
+		Components that ask something outside the page for something and wait for the answer, which is
+		said in state: `http` (a request to the network) and `command` (a command run on the machine, where the game is a program and
+		not a page) are made when the component first appears and again when `revision` changes (ACE Liberty 2.3.31,
+		2.3.32), and answer after the frame that made them: `status` is "pending" until then, and "complete" or "failed" after, and
+		the answer (`response`, `result`) is only there when it is complete. `socket` (2.3.33) is a connection that stays open.
+
+		A command is run by the host: a program that carries this engine provides `root.aceHost.command(request)`, which is given
+		`{ command, args, cwd, env, stdin, timeout, encoding, signal }` (`signal` is an AbortSignal, aborted when the command is no
+		longer wanted) and answers with a promise of `{ stdout, stderr, code, signal, truncated }`, or one that fails with an error
+		whose `code` is "refused", "not found", "timeout" or "invalid" (or whose message is the host's own words). A page has no
+		such host, and there a command fails as "unavailable". The "tcp" and "udp" transports of a socket are likewise the host's:
+		`root.aceHost.connect(request)` answers with a promise of a link, `{ send(payload), close(code, reason), bufferedAmount,
+		onmessage(payload), onclose(code, reason) }`, which a page does not have.
+
+	*/
+	const asked = {
+
+		forbidden: new Set(["accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "te", "trailer", "transfer-encoding", "upgrade", "via", "user-agent"]),
+
+		bytes: text => {
+
+			let binary = root.atob(text), out = new Uint8Array(binary.length);
+
+			for(let i = 0; i < binary.length; i++)
+				out[i] = binary.charCodeAt(i);
+
+			return out;
+		},
+
+		base64: buffer => {
+
+			let bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer), text = "";
+
+			for(let i = 0; i < bytes.length; i += 0x8000)
+				text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+
+			return root.btoa(text);
+		},
+
+		now: () => root.performance != null ? root.performance.now() : Date.now(),
+
+		// stop what is under way and begin again (or begin nothing, when the data asks for nothing)
+		restart: (context, instance, make) => {
+
+			let object = instance.object;
+
+			object.token++;
+
+			if(object.controller != null) {
+
+				try { object.controller.abort(); } catch(error) { }
+
+				object.controller = null;
+			}
+
+			ace.clearState(context, instance.record);
+
+			let revision = instance.data.revision != null ? instance.data.revision : 0;
+
+			if(instance.data.enabled === false)
+				return ace.setState(context, instance.record, Object.assign({ revision }, object.extra || { }));
+
+			make(object.token, revision);
+		},
+
+		changed: (instance, previous) => instance.data.revision !== previous.data.revision ||
+			(instance.data.enabled !== false) !== (previous.data.enabled !== false)
+	};
+
+	const http = {
+
+		type: "http",
+
+		onCreate: (context, instance) => {
+
+			instance.object = { token: 0, controller: null, extra: null };
+			http.start(context, instance);
+
+			return instance.object;
+		},
+
+		onChange: (context, instance, previous) => {
+
+			if(asked.changed(instance, previous))
+				http.start(context, instance);
+		},
+
+		onDestroy: (context, instance) => {
+
+			instance.object.token++;
+
+			if(instance.object.controller != null)
+				try { instance.object.controller.abort(); } catch(error) { }
+		},
+
+		start: (context, instance) => asked.restart(context, instance, (token, revision) => {
+
+			let data = instance.data, object = instance.object, record = instance.record;
+
+			if(typeof data.url !== "string" || data.url === "")
+				return ace.setState(context, record, { revision });
+
+			let began = asked.now(), method = String(data.method || "GET").toUpperCase(), headers = { }, ignored = [], body, timedOut = false;
+
+			const fail = error => {
+
+				if(object.token === token)
+					ace.setState(context, record, { status: "failed", error, elapsed: +((asked.now() - began) / 1000).toFixed(3) });
+			};
+
+			Object.keys(isObject(data.headers) ? data.headers : { }).forEach(name => {
+
+				let lower = name.toLowerCase();
+
+				if(asked.forbidden.has(lower) || lower.startsWith("proxy-") || lower.startsWith("sec-"))
+					ignored.push(name);
+				else
+					headers[name] = String(data.headers[name]);
+			});
+
+			try {
+
+				if(typeof data.body === "string" && method !== "GET" && method !== "HEAD")
+					body = data.bodyEncoding === "base64" ? asked.bytes(data.body) : data.body;
+
+			} catch(error) {
+
+				return ace.setState(context, record, { revision, status: "failed", error: "invalid" });
+			}
+
+			let state = { revision, status: "pending" };
+
+			if(ignored.length > 0)
+				state.ignored = ignored;
+
+			ace.setState(context, record, state);
+
+			let controller = typeof root.AbortController === "function" ? new root.AbortController() : null, limit = data.timeout != null ? data.timeout : 30;
+
+			object.controller = controller;
+
+			if(controller != null && limit > 0)
+				root.setTimeout(() => { if(object.token === token) { timedOut = true; controller.abort(); } }, limit * 1000);
+
+			root.fetch(data.url, { method, headers, body, redirect: data.redirect === "manual" ? "manual" : "follow", signal: controller != null ? controller.signal : undefined })
+				.then(async reply => {
+
+					let text = data.responseEncoding === "base64" ? asked.base64(await reply.arrayBuffer()) : await reply.text();
+
+					if(object.token !== token)
+						return;
+
+					let answered = { };
+
+					reply.headers.forEach((value, name) => { answered[name.toLowerCase()] = value; });
+
+					ace.setState(context, record, {
+						status: "complete", elapsed: +((asked.now() - began) / 1000).toFixed(3),
+						response: { url: reply.url || data.url, status: reply.status, statusText: reply.statusText || "", headers: answered, body: text }
+					});
+				})
+				.catch(error => fail(timedOut ? "timeout" : (error != null && error.name === "TypeError" ? "network" : (error != null && error.name === "AbortError" ? "refused" : String(error && error.message || error)))));
+		})
+	};
+
+	const command = {
+
+		type: "command",
+
+		available: () => root.aceHost != null && typeof root.aceHost.command === "function",
+
+		onCreate: (context, instance) => {
+
+			instance.object = { token: 0, controller: null, extra: { available: command.available() } };
+			command.start(context, instance);
+
+			return instance.object;
+		},
+
+		onChange: (context, instance, previous) => {
+
+			if(asked.changed(instance, previous))
+				command.start(context, instance);
+		},
+
+		onDestroy: (context, instance) => {
+
+			instance.object.token++;
+
+			if(instance.object.controller != null)
+				try { instance.object.controller.abort(); } catch(error) { }
+		},
+
+		start: (context, instance) => asked.restart(context, instance, (token, revision) => {
+
+			let data = instance.data, object = instance.object, record = instance.record, available = command.available();
+
+			if(typeof data.command !== "string" || data.command === "")
+				return ace.setState(context, record, { revision, available });
+
+			if(!available)
+				return ace.setState(context, record, { revision, available, status: "failed", error: "unavailable" });
+
+			ace.setState(context, record, { revision, available, status: "pending" });
+
+			let began = asked.now(), controller = typeof root.AbortController === "function" ? new root.AbortController() : null;
+
+			object.controller = controller;
+
+			Promise.resolve().then(() => root.aceHost.command({
+				command: data.command, args: Array.isArray(data.args) ? data.args : undefined, cwd: data.cwd, env: isObject(data.env) ? data.env : { },
+				stdin: typeof data.stdin === "string" ? data.stdin : undefined, timeout: data.timeout != null ? data.timeout : 60,
+				encoding: data.encoding === "base64" ? "base64" : "text", signal: controller != null ? controller.signal : undefined
+			})).then(answer => {
+
+				if(object.token !== token)
+					return;
+
+				let result = { stdout: String(answer.stdout || ""), stderr: String(answer.stderr || ""), code: answer.code != null ? answer.code : 0 };
+
+				if(answer.signal)
+					result.signal = answer.signal;
+
+				if(answer.truncated)
+					result.truncated = true;
+
+				ace.setState(context, record, { status: "complete", elapsed: +((asked.now() - began) / 1000).toFixed(3), result });
+
+			}).catch(error => {
+
+				if(object.token === token)
+					ace.setState(context, record, { status: "failed", elapsed: +((asked.now() - began) / 1000).toFixed(3), error: String(error && (error.code || error.message) || error) });
+			});
+		})
+	};
+
+	// ---------------------------------------------------------------- packs: layouts for compact messages (ACE Liberty 2.3.33)
+
+	const SIZES = { B: [1, "Uint8", 0, 255], b: [1, "Int8", -128, 127], H: [2, "Uint16", 0, 65535], h: [2, "Int16", -32768, 32767], I: [4, "Uint32", 0, 4294967295], i: [4, "Int32", -2147483648, 2147483647] };
+
+	const layout = format => {
+
+		if(!Array.isArray(format))
+			throw new Error("format is not a list");
+
+		return format.map((item, place) => {
+
+			if(Array.isArray(item)) {
+
+				if(place !== format.length - 1)
+					throw new Error("a record is only the last item");
+
+				return { record: layout(item) };
+			}
+
+			let match = /^(?:([BbHhIi])(?:\/([0-9.]+))?|([fd?sy]))$/.exec(String(item));
+
+			if(match == null)
+				throw new Error("unknown format " + item);
+
+			return match[3] != null ? { type: match[3] } : { type: match[1], divide: match[2] != null ? +match[2] : 1 };
+		});
+	};
+
+	const pack = {
+
+		write: (tag, format, values) => {
+
+			let items = layout(format), parts = [new Uint8Array([tag])], at = 0;
+
+			const put = (size, write) => { let chunk = new Uint8Array(size); write(new DataView(chunk.buffer)); parts.push(chunk); };
+
+			const run = list => list.forEach(item => {
+
+				if(item.record != null) {
+
+					while(at < values.length)
+						run(item.record);
+
+					return;
+				}
+
+				if(at >= values.length)
+					throw new Error("too few values");
+
+				let value = values[at++];
+
+				if(item.type === "f") put(4, view => view.setFloat32(0, +value));
+				else if(item.type === "d") put(8, view => view.setFloat64(0, +value));
+				else if(item.type === "?") put(1, view => view.setUint8(0, value ? 1 : 0));
+				else if(item.type === "s" || item.type === "y") {
+
+					let bytes = item.type === "s" ? new TextEncoder().encode(String(value)) : asked.bytes(String(value));
+
+					if(bytes.length > 65535)
+						throw new Error("too long");
+
+					put(2, view => view.setUint16(0, bytes.length));
+					parts.push(bytes);
+
+				} else {
+
+					let [size, name, low, high] = SIZES[item.type], number = Math.round(+value * item.divide);
+
+					if(typeof value !== "number" || !Number.isFinite(number) || number < low || number > high)
+						throw new Error("does not fit " + item.type);
+
+					put(size, view => view["set" + name](0, number));
+				}
+			});
+
+			run(items);
+
+			if(at !== values.length)
+				throw new Error("too many values");
+
+			let total = parts.reduce((sum, part) => sum + part.length, 0), out = new Uint8Array(total), place = 0;
+
+			parts.forEach(part => { out.set(part, place); place += part.length; });
+
+			return out;
+		},
+
+		read: (bytes, format) => {
+
+			let items = layout(format), view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), at = 1, out = [];
+
+			const take = size => { if(at + size > bytes.length) throw new Error("short"); let place = at; at += size; return place; };
+
+			const run = list => list.forEach(item => {
+
+				if(item.record != null) {
+
+					while(at < bytes.length)
+						run(item.record);
+
+					return;
+				}
+
+				if(item.type === "f") out.push(view.getFloat32(take(4)));
+				else if(item.type === "d") out.push(view.getFloat64(take(8)));
+				else if(item.type === "?") out.push(view.getUint8(take(1)) !== 0);
+				else if(item.type === "s" || item.type === "y") {
+
+					let size = view.getUint16(take(2)), place = take(size), part = bytes.subarray(place, place + size);
+
+					out.push(item.type === "s" ? new TextDecoder().decode(part) : asked.base64(part));
+
+				} else {
+
+					let [size, name] = SIZES[item.type];
+
+					out.push(view["get" + name](take(size)) / item.divide);
+				}
+			});
+
+			run(items);
+
+			return out;
+		}
+	};
+
+	// ---------------------------------------------------------------- socket
+
+	const socket = {
+
+		type: "socket",
+
+		available: transport => transport === "websocket" ? typeof root.WebSocket === "function" :
+			transport === "peer" ? typeof root.WebSocket === "function" && typeof root.RTCPeerConnection === "function" :
+			root.aceHost != null && typeof root.aceHost.connect === "function",
+
+		onCreate: (context, instance) => {
+
+			instance.object = {
+				token: 0, ws: null, status: null, seq: 0, inbox: [], acked: 0, sent: 0, refused: 0, dropped: 0, lost: 0, attempts: 0, error: null, code: null, reason: null,
+				protocol: null, latency: null, ignored: null, timers: { }, handled: new Set(), refusedKeys: new Set(), seen: new Map(), lastRecv: 0, pingAt: 0, dirty: true,
+				self: null, peers: new Map(), local: { }, streams: { }, levels: { }, analysers: { }, revision: 0, opened: false, tags: null, tagsKey: "", lastQueued: 0
+			};
+
+			socket.connect(context, instance);
+
+			return instance.object;
+		},
+
+		onChange: (context, instance, previous) => {
+
+			if(asked.changed(instance, previous))
+				socket.connect(context, instance);
+		},
+
+		onDestroy: (context, instance) => socket.close(context, instance, 1000),
+
+		transport: instance => instance.data.transport || "websocket",
+
+		peerMode: instance => (instance.data.transport || "websocket") === "peer",
+
+		/* the packs by tag, as the data names them */
+		packs: instance => {
+
+			let object = instance.object, key = JSON.stringify(instance.data.packs || { });
+
+			if(object.tagsKey !== key) {
+
+				object.tagsKey = key;
+				object.tags = { };
+
+				Object.keys(isObject(instance.data.packs) ? instance.data.packs : { }).forEach(name => {
+
+					let one = instance.data.packs[name];
+
+					if(isObject(one) && Number.isInteger(one.tag) && one.tag >= 0 && one.tag <= 255)
+						object.tags[one.tag] = { name, tag: one.tag, format: one.format };
+				});
+			}
+
+			return object.tags;
+		},
+
+		hasStreams: instance => Array.isArray(instance.data.streams) && instance.data.streams.length > 0,
+
+		// everything the state says is made from what the object holds, whole, each time it changes (so that what no longer applies is gone)
+		publish: (context, instance) => {
+
+			let object = instance.object, data = instance.data, transport = socket.transport(instance), state = { available: socket.available(transport), revision: object.revision };
+
+			if(object.status != null) state.status = object.status;
+			if(object.error != null) state.error = object.error;
+			if(object.code != null) state.code = object.code;
+			if(object.reason != null) state.reason = object.reason;
+			if(object.protocol) state.protocol = object.protocol;
+			if(object.latency != null) state.latency = object.latency;
+			if(object.ignored != null) state.ignored = object.ignored;
+
+			state.attempts = object.attempts;
+			state.sent = object.sent;
+			state.refused = object.refused;
+			state.dropped = object.dropped;
+			state.lost = object.lost;
+			state.inbox = object.inbox.slice();
+			state.queued = socket.queued(object);
+			state.delivery = transport === "peer" ? ["reliable", "unreliable"] : transport === "udp" ? ["unreliable"] : ["reliable"];
+
+			if(transport === "peer" || transport === "udp")
+				state.maxMessage = 1200;
+
+			if(Array.isArray(data.streams)) {
+
+				let streams = [];
+
+				data.streams.forEach(entry => {
+
+					if(!isObject(entry) || typeof entry.name !== "string")
+						return;
+
+					// what is sent is kept under ">name", what is received under "name@peer" (and "<name" before any has come)
+					let sending = entry.direction !== "receive", keys = sending ? [">" + entry.name] : Object.keys(object.streams).filter(key => key.startsWith(entry.name + "@"));
+
+					if(keys.length === 0)
+						keys = [sending ? ">" + entry.name : "<" + entry.name];
+
+					keys.forEach(key => streams.push(Object.assign({ name: key.replace(/^[<>]/, ""), status: "waiting" }, object.streams[key] || { }, { level: +(object.levels[key] || 0).toFixed(3) })));
+				});
+
+				state.streams = streams;
+			}
+
+			if(transport === "peer") {
+
+				state.peers = Array.from(object.peers.entries()).map(([id, peer]) => ({ id, status: peer.status }));
+
+				if(object.self != null)
+					state.self = object.self;
+			}
+
+			ace.clearState(context, instance.record);
+			ace.setState(context, instance.record, state);
+			object.dirty = false;
+		},
+
+		queued: object => {
+
+			let total = object.ws != null && object.ws.bufferedAmount != null ? object.ws.bufferedAmount : 0;
+
+			object.peers.forEach(peer => {
+
+				[peer.rel, peer.unrel].forEach(channel => { if(channel != null && channel.bufferedAmount != null) total += channel.bufferedAmount; });
+			});
+
+			return total;
+		},
+
+		close: (context, instance, code) => {
+
+			let object = instance.object;
+
+			object.token++;
+
+			Object.keys(object.timers).forEach(name => { root.clearTimeout(object.timers[name]); root.clearInterval(object.timers[name]); });
+			object.timers = { };
+
+			let ws = object.ws;
+
+			object.ws = null;
+
+			if(ws != null) {
+
+				ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+
+				try { ws.close(code || 1000); } catch(error) { }
+			}
+
+			object.peers.forEach((peer, id) => socket.dropPeer(context, instance, id, true));
+			object.peers.clear();
+
+			Object.keys(object.local).forEach(name => { try { object.local[name].getTracks().forEach(track => track.stop()); } catch(error) { } });
+			object.local = { };
+
+			let base = "stream:" + instance.path.slice(0, -1).join(".") + "#";
+
+			Object.keys(object.streams).forEach(name => {
+
+				if(name.indexOf("@") > 0) {
+
+					ace.streams.set(base + name, null);
+					ace.streams.set(base + name.split("@")[0], null);
+				}
+			});
+
+			if(object.actx != null) { try { object.actx.close(); } catch(error) { } object.actx = null; }
+
+			object.streams = { };
+			object.levels = { };
+			object.analysers = { };
+		},
+
+		connect: (context, instance) => {
+
+			let object = instance.object, data = instance.data, transport = socket.transport(instance);
+
+			socket.close(context, instance, 1000);
+
+			object.revision = data.revision != null ? data.revision : 0;
+			object.status = null;
+			object.error = object.code = object.reason = object.protocol = object.latency = object.ignored = null;
+			object.attempts = 0;
+			object.opened = false;
+			object.dirty = true;
+
+			if(data.enabled === false || typeof data.url !== "string" || data.url === "")
+				return;
+
+			if(!socket.available(transport)) {
+
+				object.status = "failed";
+				object.error = "unavailable";
+				return;
+			}
+
+			if(transport === "tcp" || transport === "udp")
+				socket.viaHost(context, instance);
+			else
+				socket.open(context, instance);
+		},
+
+		// a transport that only a program has (tcp, udp): the host makes the connection and gives back the same few things a WebSocket does
+		viaHost: (context, instance) => {
+
+			let object = instance.object, data = instance.data, token = object.token;
+
+			object.status = "connecting";
+			object.attempts++;
+			object.dirty = true;
+
+			let controller = typeof root.AbortController === "function" ? new root.AbortController() : null;
+
+			Promise.resolve().then(() => root.aceHost.connect({
+				url: data.url, transport: socket.transport(instance), framing: data.framing || "length", headers: data.headers || { },
+				signal: controller != null ? controller.signal : undefined
+			})).then(link => {
+
+				if(object.token !== token)
+					return link.close != null && link.close(1000, "");
+
+				object.ws = { send: payload => link.send(payload), close: (code, reason) => link.close(code, reason), get bufferedAmount() { return link.bufferedAmount || 0; }, host: true };
+				object.status = "open";
+				object.attempts = 0;
+				object.opened = true;
+				object.lastRecv = asked.now();
+				object.dirty = true;
+
+				link.onmessage = payload => socket.receive(context, instance, payload, socket.transport(instance) === "udp" ? "unreliable" : "reliable");
+				link.onclose = (code, reason) => { if(object.token === token) socket.ended(context, instance, code, reason); };
+			}).catch(error => {
+
+				if(object.token === token)
+					socket.failed(context, instance, String(error && (error.code || error.message) || error));
+			});
+		},
+
+		open: (context, instance) => {
+
+			let object = instance.object, data = instance.data, token = object.token, transport = socket.transport(instance), ws;
+
+			object.status = "connecting";
+			object.attempts++;
+			object.dirty = true;
+
+			let headers = Object.keys(isObject(data.headers) ? data.headers : { });
+
+			object.ignored = headers.length > 0 ? headers : null;
+
+			try {
+
+				let address = String(data.url).replace(/^http/i, "ws");
+
+				ws = Array.isArray(data.protocols) && data.protocols.length > 0 ? new root.WebSocket(address, data.protocols) : new root.WebSocket(address);
+
+			} catch(error) {
+
+				return socket.failed(context, instance, error != null && error.name === "SecurityError" ? "refused" : "invalid");
+			}
+
+			ws.binaryType = "arraybuffer";
+			object.ws = ws;
+
+			ws.onopen = () => {
+
+				if(object.token !== token)
+					return;
+
+				object.status = "open";
+				object.attempts = 0;
+				object.opened = true;
+				object.error = object.code = object.reason = null;
+				object.protocol = ws.protocol || null;
+				object.lastRecv = asked.now();
+				object.dirty = true;
+
+				if(data.heartbeat > 0) {
+
+					object.timers.beat = root.setInterval(() => {
+
+						if(object.token !== token || object.ws !== ws || ws.readyState !== 1)
+							return;
+
+						if(asked.now() - object.lastRecv > data.heartbeat * 3000)
+							return ws.close(4000, "no answer");
+
+						object.pingAt = asked.now();
+
+						try { ws.send(""); } catch(error) { }
+					}, data.heartbeat * 1000);
+				}
+
+				if(transport === "peer")
+					socket.join(context, instance);
+			};
+
+			ws.onmessage = event => {
+
+				if(object.token === token)
+					socket.receive(context, instance, event.data, "reliable");
+			};
+
+			ws.onclose = event => {
+
+				if(object.token !== token)
+					return;
+
+				if(!object.opened)
+					socket.failed(context, instance, "network", event.code);
+				else
+					socket.ended(context, instance, event.code, event.reason, event.wasClean);
+			};
+		},
+
+		failed: (context, instance, error, code) => {
+
+			let object = instance.object;
+
+			Object.keys(object.timers).forEach(name => root.clearInterval(object.timers[name]));
+			object.status = "failed";
+			object.error = error;
+
+			if(code != null)
+				object.code = code;
+
+			object.ws = null;
+			object.dirty = true;
+			socket.again(context, instance);
+		},
+
+		ended: (context, instance, code, reason, clean) => {
+
+			let object = instance.object;
+
+			object.status = "closed";
+			object.code = code != null ? code : 1006;
+			object.reason = reason || "";
+
+			if(clean === false || code === 1006)
+				object.error = "network";
+
+			object.ws = null;
+			object.opened = false;
+			object.dirty = true;
+
+			Object.keys(object.timers).forEach(name => root.clearInterval(object.timers[name]));
+			object.peers.forEach((peer, id) => socket.dropPeer(context, instance, id, true));
+			object.peers.clear();
+			socket.again(context, instance);
+		},
+
+		// the wish to try again (`reconnect`): after a while, and a longer while each time
+		again: (context, instance) => {
+
+			let object = instance.object, data = instance.data, token = object.token, wish = data.reconnect;
+
+			if(!isObject(wish) || data.enabled === false || (wish.max > 0 && object.attempts >= wish.max))
+				return;
+
+			let delay = Math.min(30, (wish.delay != null ? wish.delay : 1) * Math.pow(wish.backoff != null ? wish.backoff : 2, Math.max(0, object.attempts - 1)));
+
+			object.status = "waiting";
+			object.dirty = true;
+			object.timers.again = root.setTimeout(() => {
+
+				if(object.token !== token)
+					return;
+
+				if(socket.transport(instance) === "tcp" || socket.transport(instance) === "udp")
+					socket.viaHost(context, instance);
+				else
+					socket.open(context, instance);
+			}, delay * 1000);
+		},
+
+		// ---- what arrives
+		push: (context, instance, entry) => {
+
+			let object = instance.object, limit = instance.data.inboxLimit != null ? instance.data.inboxLimit : 256;
+
+			entry.seq = ++object.seq;
+			entry.at = +(context.meta.elapsed || 0).toFixed(4);
+			object.inbox.push(entry);
+
+			while(object.inbox.length > limit) {
+
+				object.inbox.shift();
+				object.dropped++;
+			}
+
+			object.dirty = true;
+		},
+
+		receive: (context, instance, payload, delivery, from) => {
+
+			let object = instance.object, data = instance.data;
+
+			object.lastRecv = asked.now();
+
+			if(typeof payload === "string") {
+
+				// in peer mode what arrives over the socket itself is signalling
+				if(from == null && socket.peerMode(instance) && payload !== "") {
+
+					try { socket.onSignal(context, instance, JSON.parse(payload)); } catch(error) { }
+
+					return;
+				}
+
+				// an empty text is the runtime's own ping and its answer
+				if(payload === "") {
+
+					if(object.pingAt > 0) {
+
+						object.latency = +((asked.now() - object.pingAt) / 1000).toFixed(4);
+						object.pingAt = 0;
+						object.dirty = true;
+					}
+
+					return;
+				}
+
+				let entry = { kind: "text", data: payload, delivery };
+
+				if(!(isObject(data.receive) && data.receive.json === false) && /^\s*[\[{]/.test(payload)) {
+
+					try { entry = { kind: "json", data: JSON.parse(payload), delivery }; } catch(error) { }
+				}
+
+				if(from != null)
+					entry.from = from;
+
+				return socket.push(context, instance, entry);
+			}
+
+			let bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
+
+			if(bytes.length === 0)
+				return;
+
+			if(socket.hasStreams(instance) && !socket.peerMode(instance)) {
+
+				if(bytes[0] === 1) {
+
+					// a chunk of a stream: this engine has no way to play one that comes this way, and says so
+					(data.streams || []).forEach(entry => {
+
+						if(isObject(entry) && entry.direction === "receive" && typeof entry.name === "string")
+							object.streams["<" + entry.name] = { status: "unsupported" };
+					});
+
+					object.dirty = true;
+					return;
+				}
+
+				bytes = bytes.subarray(1);
+
+				if(bytes.length === 0)
+					return;
+			}
+
+			let tag = socket.packs(instance)[bytes[0]], entry;
+
+			if(tag != null) {
+
+				try {
+
+					entry = { kind: "packed", pack: tag.name, data: pack.read(bytes, tag.format), delivery };
+
+				} catch(error) {
+
+					object.dropped++;
+					object.dirty = true;
+					return;
+				}
+
+			} else
+				entry = { kind: "binary", data: asked.base64(bytes), delivery };
+
+			if(from != null)
+				entry.from = from;
+
+			socket.push(context, instance, entry);
+		},
+
+		// ---- what goes out, and the rest of what a frame does
+		wire: (instance, message, mux) => {
+
+			let kind = message.kind || "text";
+
+			if(kind === "text")
+				return typeof message.data === "string" ? message.data : String(message.data);
+
+			if(kind === "json")
+				return JSON.stringify(message.data);
+
+			let bytes;
+
+			if(kind === "binary")
+				bytes = asked.bytes(String(message.data));
+			else if(kind === "packed") {
+
+				let named = Object.values(socket.packs(instance)).find(one => one.name === message.pack);
+
+				if(named == null)
+					throw new Error("no such pack");
+
+				bytes = pack.write(named.tag, named.format, Array.isArray(message.data) ? message.data : [message.data]);
+
+			} else
+				throw new Error("unknown kind");
+
+			if(mux) {
+
+				let framed = new Uint8Array(bytes.length + 1);
+
+				framed.set(bytes, 1);
+				bytes = framed;
+			}
+
+			return bytes;
+		},
+
+		onUpdate: (context, instance) => {
+
+			let object = instance.object, data = instance.data, transport = socket.transport(instance), peer = transport === "peer";
+
+			// acknowledged messages go
+			let ack = Number.isInteger(data.ack) ? data.ack : 0;
+
+			if(ack > object.acked) {
+
+				object.acked = ack;
+				object.inbox = object.inbox.filter(entry => entry.seq > ack);
+				object.dirty = true;
+			}
+
+			// the outbox
+			let list = Array.isArray(data.outbox) ? data.outbox : [], waiting = [], before = -Infinity, now = asked.now(), live = new Set();
+			let open = object.status === "open" && object.ws != null && (object.ws.host === true || object.ws.readyState === 1);
+
+			list.forEach((message, place) => {
+
+				if(!isObject(message) || typeof message.id !== "number")
+					return;
+
+				let id = message.id, key = place + ":" + id;
+
+				live.add(id);
+
+				if(id <= before) {
+
+					if(!object.refusedKeys.has(key)) {
+
+						object.refusedKeys.add(key);
+						object.refused++;
+						object.dirty = true;
+					}
+
+					before = id;
+					return;
+				}
+
+				before = id;
+
+				if(id > object.sent && !object.handled.has(id))
+					waiting.push(message);
+			});
+
+			object.handled.forEach(id => { if(!live.has(id)) object.handled.delete(id); });
+			object.refusedKeys.forEach(key => { if(!live.has(+key.split(":")[1])) object.refusedKeys.delete(key); });
+			object.seen.forEach((at, id) => { if(!live.has(id)) object.seen.delete(id); });
+
+			if(waiting.length > 0) {
+
+				let lastOfKey = { }, unreliable = message => message.delivery === "unreliable";
+
+				waiting.forEach(message => { if(unreliable(message) && message.key != null) lastOfKey[message.key] = message.id; });
+
+				for(let place = 0; place < waiting.length; place++) {
+
+					let message = waiting[place], id = message.id;
+
+					if(!object.seen.has(id))
+						object.seen.set(id, now);
+
+					if(unreliable(message) && message.key != null && lastOfKey[message.key] !== id) {
+
+						object.handled.add(id);
+						object.lost++;
+						object.dirty = true;
+						continue;
+					}
+
+					let congested = object.ws != null && (object.ws.bufferedAmount || 0) > 4 * 1024 * 1024;
+
+					if(!open || congested) {
+
+						if(unreliable(message) && message.ttl != null && (now - object.seen.get(id)) / 1000 > message.ttl) {
+
+							object.handled.add(id);
+							object.lost++;
+							object.dirty = true;
+							continue;
+						}
+
+						// a reliable message that cannot go holds those after it (they go in order); unreliable ones wait on their own
+						if(!unreliable(message))
+							break;
+
+						continue;
+					}
+
+					let payload;
+
+					try {
+
+						payload = socket.wire(instance, message, socket.hasStreams(instance) && !peer);
+
+						if(transport === "udp" && !unreliable(message))
+							throw new Error("udp has no reliable delivery");
+
+						if((peer || transport === "udp") && unreliable(message) && (typeof payload === "string" ? new TextEncoder().encode(payload).length : payload.length) > 1200)
+							throw new Error("too long for a datagram");
+
+					} catch(error) {
+
+						object.handled.add(id);
+						object.refused++;
+						object.dirty = true;
+						continue;
+					}
+
+					try {
+
+						if(peer)
+							object.peers.forEach(one => {
+
+								let channel = unreliable(message) ? one.unrel : one.rel;
+
+								if(channel != null && channel.readyState === "open")
+									channel.send(payload);
+							});
+						else
+							object.ws.send(payload);
+
+					} catch(error) {
+
+						object.handled.add(id);
+						object.refused++;
+						object.dirty = true;
+						continue;
+					}
+
+					object.sent = Math.max(object.sent, id);
+					object.seen.delete(id);
+					object.dirty = true;
+				}
+			}
+
+			// sound: how loud
+			if(peer && now - (object.levelAt || 0) > 100) {
+
+				object.levelAt = now;
+				socket.levels(object);
+			}
+
+			let queued = socket.queued(object);
+
+			if(queued !== object.lastQueued) {
+
+				object.lastQueued = queued;
+				object.dirty = true;
+			}
+
+			if(object.dirty)
+				socket.publish(context, instance);
+		},
+
+		levels: object => {
+
+			let changed = false;
+
+			Object.keys(object.analysers).forEach(name => {
+
+				let one = object.analysers[name], samples = one.samples;
+
+				one.node.getByteTimeDomainData(samples);
+
+				let sum = 0;
+
+				for(let i = 0; i < samples.length; i++) {
+
+					let sample = (samples[i] - 128) / 128;
+
+					sum += sample * sample;
+				}
+
+				let level = Math.min(1, Math.sqrt(sum / samples.length) * 3);
+
+				if(Math.abs(level - (object.levels[name] || 0)) > 0.02) {
+
+					object.levels[name] = level;
+					changed = true;
+				}
+			});
+
+			if(changed)
+				object.dirty = true;
+		},
+
+		// ---- peers (WebRTC), the signalling going over the socket itself
+		signal: (instance, message) => {
+
+			let object = instance.object;
+
+			if(object.ws != null && object.ws.readyState === 1)
+				object.ws.send(JSON.stringify(Object.assign({ room: instance.data.room, from: object.self }, message)));
+		},
+
+		attachLevel: (instance, name, stream) => {
+
+			let object = instance.object;
+
+			if(stream.getAudioTracks().length === 0 || typeof root.AudioContext !== "function")
+				return;
+
+			try {
+
+				object.actx = object.actx || new root.AudioContext();
+
+				let node = object.actx.createAnalyser();
+
+				node.fftSize = 512;
+				object.actx.createMediaStreamSource(stream).connect(node);
+				object.analysers[name] = { node, samples: new Uint8Array(node.fftSize) };
+
+			} catch(error) { }
+		},
+
+		sizeOf: stream => {
+
+			let track = stream.getVideoTracks()[0], settings = track != null && track.getSettings != null ? track.getSettings() : null;
+
+			return settings != null && settings.width ? [settings.width, settings.height] : null;
+		},
+
+		// the streams to send are made ready first, so that every connection is offered them from the start
+		join: async (context, instance) => {
+
+			let object = instance.object, data = instance.data, token = object.token, md = root.navigator != null ? root.navigator.mediaDevices : null;
+
+			for(let entry of (Array.isArray(data.streams) ? data.streams : [])) {
+
+				if(!isObject(entry) || typeof entry.name !== "string")
+					continue;
+
+				if(entry.direction === "receive") {
+
+					object.streams["<" + entry.name] = object.streams["<" + entry.name] || { status: "waiting" };
+					continue;
+				}
+
+				let size = Array.isArray(entry.size) ? entry.size : [640, 360], fps = entry.fps || 24, source = entry.source;
+
+				try {
+
+					if(md == null || (source !== "microphone" && source !== "camera" && source !== "screen"))
+						throw Object.assign(new Error("unsupported"), { name: "NotSupportedError" });
+
+					let stream = source === "screen" ? await md.getDisplayMedia({ video: true }) :
+						await md.getUserMedia(entry.kind === "audio" ? { audio: true } : { video: { width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: fps } } });
+
+					if(object.token !== token) {
+
+						stream.getTracks().forEach(track => track.stop());
+						return;
+					}
+
+					object.local[entry.name] = stream;
+					object.streams[">" + entry.name] = { status: "live" };
+
+					if(socket.sizeOf(stream) != null)
+						object.streams[">" + entry.name].size = socket.sizeOf(stream);
+
+					socket.attachLevel(instance, ">" + entry.name, stream);
+
+				} catch(error) {
+
+					object.streams[">" + entry.name] = { status: error != null && (error.name === "NotAllowedError" || error.name === "SecurityError") ? "denied" : "unsupported" };
+				}
+			}
+
+			object.dirty = true;
+
+			if(object.token === token)
+				socket.signal(instance, { t: "join" });
+		},
+
+		controlTracks: (instance, peer) => {
+
+			let map = { };
+
+			peer.senders.forEach((name, trackId) => { map[trackId] = name; });
+
+			if(peer.rel != null && peer.rel.readyState === "open" && peer.senders.size > 0)
+				peer.rel.send("\u0001ace:" + JSON.stringify({ tracks: map }));
+		},
+
+		bindTracks: (context, instance, id) => {
+
+			let object = instance.object, peer = object.peers.get(id), base = "stream:" + instance.path.slice(0, -1).join(".") + "#";
+
+			if(peer == null)
+				return;
+
+			peer.incoming.forEach((track, trackId) => {
+
+				let name = peer.names[trackId];
+
+				if(name == null || peer.bound.has(trackId))
+					return;
+
+				peer.bound.add(trackId);
+
+				let stream = new root.MediaStream([track]), key = name + "@" + id;
+
+				ace.streams.set(base + key, stream);
+				ace.streams.set(base + name, stream);
+				delete object.streams["<" + name];
+				object.streams[key] = { status: "live" };
+
+				if(socket.sizeOf(stream) != null)
+					object.streams[key].size = socket.sizeOf(stream);
+
+				socket.attachLevel(instance, key, stream);
+				track.onended = () => { object.streams[key] = { status: "ended" }; object.dirty = true; };
+				object.dirty = true;
+			});
+		},
+
+		makePeer: (context, instance, id) => {
+
+			let object = instance.object, data = instance.data, existing = object.peers.get(id);
+
+			if(existing != null && existing.pc != null)
+				return existing;
+
+			let pc = new root.RTCPeerConnection({ iceServers: Array.isArray(data.ice) ? data.ice.map(one => typeof one === "string" ? { urls: one } : one) : [] });
+			let peer = existing || { status: "connecting" };
+
+			Object.assign(peer, { pc, senders: new Map(), incoming: new Map(), names: { }, bound: new Set() });
+			object.peers.set(id, peer);
+
+			peer.rel = pc.createDataChannel("rel", { negotiated: true, id: 0 });
+			peer.unrel = pc.createDataChannel("unrel", { negotiated: true, id: 1, ordered: false, maxRetransmits: 0 });
+
+			[peer.rel, peer.unrel].forEach(channel => {
+
+				channel.binaryType = "arraybuffer";
+				channel.onmessage = event => {
+
+					if(typeof event.data === "string" && event.data.startsWith("\u0001ace:")) {
+
+						try { Object.assign(peer.names, JSON.parse(event.data.slice(5)).tracks || { }); } catch(error) { }
+
+						return socket.bindTracks(context, instance, id);
+					}
+
+					socket.receive(context, instance, event.data, channel === peer.rel ? "reliable" : "unreliable", id);
+				};
+			});
+
+			peer.rel.onopen = () => {
+
+				peer.status = "open";
+				object.dirty = true;
+				socket.controlTracks(instance, peer);
+			};
+
+			peer.rel.onclose = () => { if(peer.status !== "closed" && object.peers.get(id) === peer) { peer.status = "closed"; object.dirty = true; } };
+
+			pc.onicecandidate = event => { if(event.candidate != null) socket.signal(instance, { t: "candidate", to: id, candidate: event.candidate }); };
+			pc.ontrack = event => { peer.incoming.set(event.streams[0] != null ? event.streams[0].id : event.track.id, event.track); socket.bindTracks(context, instance, id); };
+			pc.onconnectionstatechange = () => {
+
+				if(pc.connectionState === "failed" || pc.connectionState === "closed") {
+
+					peer.status = "closed";
+					object.dirty = true;
+				}
+			};
+
+			// what is sent to every connection
+			Object.keys(object.local).forEach(name => object.local[name].getTracks().forEach(track => {
+
+				pc.addTrack(track, object.local[name]);
+				peer.senders.set(object.local[name].id, name);       // (the other end knows the stream by this, which is the one name that crosses the wire)
+			}));
+
+			object.dirty = true;
+
+			return peer;
+		},
+
+		dropPeer: (context, instance, id, quiet) => {
+
+			let object = instance.object, peer = object.peers.get(id), base = "stream:" + instance.path.slice(0, -1).join(".") + "#";
+
+			if(peer == null)
+				return;
+
+			Object.keys(object.streams).filter(name => name.endsWith("@" + id)).forEach(name => {
+
+				ace.streams.set(base + name, null);
+				object.streams[name] = { status: "ended" };
+			});
+
+			try { if(peer.pc != null) peer.pc.close(); } catch(error) { }
+
+			peer.status = "closed";
+
+			if(!quiet) {
+
+				object.peers.delete(id);
+				object.dirty = true;
+			}
+		},
+
+		onSignal: async (context, instance, message) => {
+
+			let object = instance.object;
+
+			try {
+
+				if(message.t === "peers") {
+
+					object.self = message.self != null ? String(message.self) : object.self;
+
+					for(let id of (Array.isArray(message.peers) ? message.peers : [])) {
+
+						id = String(id);
+
+						let peer = socket.makePeer(context, instance, id), offer = await peer.pc.createOffer();
+
+						await peer.pc.setLocalDescription(offer);
+						socket.signal(instance, { t: "offer", to: id, sdp: offer.sdp });
+					}
+
+					object.dirty = true;
+
+				} else if(message.t === "join" && message.from != null) {
+
+					if(!object.peers.has(String(message.from)))
+						object.peers.set(String(message.from), { status: "connecting", pc: null });
+
+					object.dirty = true;
+
+				} else if(message.t === "offer") {
+
+					let id = String(message.from), peer = socket.makePeer(context, instance, id);
+
+					await peer.pc.setRemoteDescription({ type: "offer", sdp: message.sdp });
+
+					let answer = await peer.pc.createAnswer();
+
+					await peer.pc.setLocalDescription(answer);
+					socket.signal(instance, { t: "answer", to: id, sdp: answer.sdp });
+
+				} else if(message.t === "answer") {
+
+					let peer = object.peers.get(String(message.from));
+
+					if(peer != null && peer.pc != null)
+						await peer.pc.setRemoteDescription({ type: "answer", sdp: message.sdp });
+
+				} else if(message.t === "candidate") {
+
+					let peer = object.peers.get(String(message.from));
+
+					if(peer != null && peer.pc != null && message.candidate != null)
+						await peer.pc.addIceCandidate(message.candidate);
+
+				} else if(message.t === "leave") {
+
+					socket.dropPeer(context, instance, String(message.from), false);
+				}
+
+			} catch(error) {
+
+				object.error = String(error && error.message || error);
+				object.dirty = true;
+			}
+		}
+	};
+
 	// ================================================================ the sun, the sky and the haze, as the document set them
 
 	const environment = scene => {
@@ -3561,7 +4927,7 @@
 		}
 	};
 
-	ace.register([terrain, scatter, particles, speech, storage, water, clouds]);
+	ace.register([terrain, scatter, particles, speech, storage, http, command, socket, water, clouds]);
 
 	/* ================================================================ boot
 
