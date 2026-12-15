@@ -1237,6 +1237,236 @@ are in metres.
 An obstacle is not a `collider` (§2.3.9): it is not part of a rigid body's physics, makes no contacts
 and answers to nothing but a `character`.
 
+### 2.3.31 - http
+
+A request to the network, and what came back. It is made once, when the component first appears in the
+document (a component that is switched off with `enabled: false` is not there until it is switched on), and again each time `revision` changes; a change to any other field does nothing by itself, so that
+a document can prepare a request over several frames and send it when it is ready. A new request is made from the data as it is then, and a request that is still waiting is
+abandoned for it (its answer, if it comes, is thrown away).
+
+The request is *asynchronous*. It is answered after the frame that made it, never within it (§2.7.4),
+and the document goes on running while it waits. `state.status` says where it is: `"pending"` from the
+frame after the request is made until it is answered, and then `"complete"` or `"failed"`. A document
+shall not suppose a response present before `status` is `"complete"`. While it is pending (and when the component has not yet been seen by the runtime) `response` is absent, and the response of an earlier request is removed on the frame a new one is made.
+
+Every part of the request is the document's to say: where it goes, by what method, with what headers
+and with what body. The response comes back whole: its address, its status, its headers and its body.
+An answer of any HTTP status (404, 500) is a completed request, and its `status` is that number: `"failed"` is
+only for a request that got no answer at all (no network, a refusal by the host, a timeout, an address that
+cannot be read).
+
+**data**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| url | string | — | Where to send it: an absolute address, or one relative to the page that is running the document. Without one, nothing is sent |
+| method | string | "GET" | `"GET"`, `"POST"`, `"PUT"`, `"PATCH"`, `"DELETE"`, `"HEAD"` or `"OPTIONS"` (any case; the request is sent in upper case) |
+| headers | object | {} | Header names to values (strings). A header the host will not let a document set (the browser's forbidden headers, for one) is left out of the request and named in `state.ignored` |
+| body | string | — | What is sent as the body. Ignored for `"GET"` and `"HEAD"` |
+| bodyEncoding | string | "text" | `"text"` (sent as UTF-8) or `"base64"` (`body` is decoded and its bytes are sent) |
+| responseEncoding | string | "text" | `"text"` (the body is read as UTF-8) or `"base64"` (for a body that is not text) |
+| timeout | number | 30 | Seconds to wait for an answer before the request is given up as failed |
+| redirect | string | "follow" | `"follow"`, or `"manual"` (the redirect itself is the response) |
+| revision | integer | 0 | Changing it makes the request again |
+| enabled | boolean | true | False keeps the component without making the request; a request that is under way is abandoned |
+
+**state**
+
+| Field | Type | Meaning |
+|---|---|---|
+| status | string | `"pending"` while the request has been made and is not answered; `"complete"` when it has been answered, with whatever status the server gave; `"failed"` when there was no answer. Absent until the request is first made (`enabled` false, or no `url`) |
+| revision | integer | The revision the state is of (the request that was last made) |
+| response | object | Present only when `status` is `"complete"`: `{ url, status, statusText, headers, body }` (below) |
+| error | string | Present only when `status` is `"failed"`: why (`"network"`, `"timeout"`, `"refused"` when the host or the player did not allow it, `"invalid"` for a request that could not be made from its data, or the host's own words) |
+| ignored | string[] | The names of headers that were not sent (see `headers`). Absent when none |
+| elapsed | number | Seconds from the request being made to its being answered. Absent while pending |
+
+`response` is an object of these:
+
+| Field | Type | Meaning |
+|---|---|---|
+| url | string | The address the answer came from, after any redirects it followed |
+| status | integer | The HTTP status code (200, 404 ...) |
+| statusText | string | The reason phrase, if there was one |
+| headers | object | The response's headers, names in lower case to values (strings). A header that was sent more than once is joined with `", "`. A header the host hides from a document (a browser hides those a cross-origin server does not expose) is not here |
+| body | string | The body, read as `responseEncoding` says. Empty for a `"HEAD"` request |
+
+What a machine allows is its own: a page in a browser is held to what the page's origin and the server's cross-origin
+rules (CORS) permit, and a refusal is a failed request with `error` `"refused"` or `"network"` as the host reports it. A host may
+ask the player before a document reaches an address it was not loaded from. A document shall not suppose that it can read an
+address that its own origin could not.
+
+### 2.3.32 - command
+
+A command run on the machine, and what it printed. It is only offered where the game runs as a program on a
+desktop (the host is not a web page): a browser cannot run commands, and where there is no way to run one, `state.available` is false
+and the command *fails* (`status` `"failed"`, `error` `"unavailable"`) without anything having been run.
+
+It is made once, when the component first appears in the document, and again each time `revision` changes; a change to any
+other field does nothing by itself, and a command that is still running when a new one is made is stopped (ended as the host ends a process; what it
+had printed is lost) before the new one begins.
+
+The command is *asynchronous*. It is begun after the frame that made it, never within it (§2.7.4), the document goes on
+running while it works, and `state.status` says where it is: `"pending"` from the frame after it was made until it has ended, then `"complete"` or `"failed"`.
+A document shall not suppose output before `status` is `"complete"`. While it is pending `result` is absent, and the result of an earlier command is removed on
+the frame a new one is made. A command that ran and ended with a non-zero exit code *completed*: its `code` says so. `"failed"` is only for a command that
+could not be run to an end (it was not found, the host or the player refused it, it was given up after `timeout`).
+
+**data**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| command | string | — | What to run. Without `args` it is a command line, given whole to the machine's shell (`sh -c` where there is a Unix shell, `cmd /c` on Windows), so that pipes, redirection and the shell's own words work. With `args` it is the name of a program, run directly with no shell, and nothing in `args` is read by one |
+| args | string[] | — | The arguments of a program run directly |
+| cwd | string | — | The directory to run it in. The game's own folder if absent |
+| env | object | {} | Variables (names to strings) added to the machine's, for this command only |
+| stdin | string | — | Text given to the command's input, which is then closed. If absent, its input is closed at once |
+| timeout | number | 60 | Seconds it may run. After that it is stopped and the command has failed with `error` `"timeout"`; `0` is no limit |
+| encoding | string | "text" | `"text"` (what it prints is read as UTF-8) or `"base64"` (for output that is not text) |
+| revision | integer | 0 | Changing it runs the command again |
+| enabled | boolean | true | False keeps the component without running it; one that is running is stopped |
+
+**state**
+
+| Field | Type | Meaning |
+|---|---|---|
+| available | boolean | The machine lets a document run commands (false in a browser) |
+| status | string | `"pending"` while it is made and has not ended; `"complete"` when it ended by itself, whatever it exited with; `"failed"` when it could not be run to an end. Absent until the command is first made (`enabled` false, or no `command`) |
+| revision | integer | The revision the state is of |
+| result | object | Present only when `status` is `"complete"`: `{ stdout, stderr, code, signal }` (below) |
+| error | string | Present only when `status` is `"failed"`: `"unavailable"`, `"refused"` (the host or the player did not allow it), `"not found"`, `"timeout"`, `"invalid"`, or the host's own words |
+| elapsed | number | Seconds from the command being made to its ending. Absent while pending |
+
+`result` is an object of these:
+
+| Field | Type | Meaning |
+|---|---|---|
+| stdout | string | Everything the command printed to its standard output, read as `encoding` says |
+| stderr | string | Everything it printed to its standard error |
+| code | integer | Its exit code (0 is success) |
+| signal | string | The name of the signal that ended it (`"SIGTERM"`), when one did and there was no exit code; absent otherwise |
+| truncated | boolean | `true` when the host cut what it printed for being very long. Absent otherwise |
+
+The output is held in full when the command has ended; a host may cut what is very long (more than a few
+megabytes), and when it does, says so by `truncated: true` in `result`. A command is run with the authority of the player who is playing, and a document that
+runs one is running code on that person's machine: a host shall run a command only from a game the player has
+chosen to open from their own machine or has allowed to, and may ask before each command, or before the first. A document shall not build a command from
+text it did not write (a name the player typed, a line from the network) without making it safe for the shell, or it
+shall give `args` and no shell. A refusal is a failed command with `error` `"refused"`; nothing is run.
+
+### 2.3.33 - socket
+
+A standing connection to another machine, over which messages go both ways as they are ready, and over which sound and pictures may be sent and received as well. Where `http` (§2.3.31) is a question and its answer, a socket stays open: a game's own messages (positions, chat, events) and a live voice or video are all on the one connection, and the document reads and writes them through data and state like everything else, with no callback and no event.
+
+It works the same where the game runs in a page and where it runs as a program. What differs is only which `transport` the machine can offer (`state.available`), and a document that asks for one that it cannot is told so, and not left waiting.
+
+**Opening.** The connection is begun when the component first appears in the document, and again each time `revision` changes (the old connection is closed first, with code 1000). A change to any other field does not reconnect. It is asynchronous in the way of §2.3.31: it is begun after the frame that made it, never within it, and `state.status` says where it is.
+
+**Messages go out through `outbox`.** A script cannot call anything, so it puts what it wants sent in `outbox`, a list of messages each with an `id`; the runtime sends those whose `id` is greater than `state.sent`, in order of `id`, the frame after they appear, and sets `state.sent` to the greatest it has handed to the connection. A message is not removed by the runtime (the authority rule, §2.1.2): the document takes sent ones out when it likes, and one that is still there is not sent twice. Messages that are put there while the connection is not `"open"` wait, and go when it opens (and a document that does not want old ones sent after a reconnect takes them out). `id`s only ever grow: a message whose `id` is not greater than the one before it in the list is not sent and is counted in `state.refused`.
+
+**Messages come in through `state.inbox`.** Each that arrives is added to the end of `state.inbox` with a `seq` that grows by one from 1 for the life of the component (it does not start again on a reconnect). The document says what it has dealt with by writing `ack`, the greatest `seq` it has read; the runtime drops everything up to it, the frame after. So a script reads `inbox`, acts on every entry with `seq` greater than the `ack` it last wrote, and writes the new `ack`. Entries that are not acknowledged stay, up to `inboxLimit`; past that the oldest are dropped, and `state.dropped` counts them, so a document that stops reading loses messages and not memory.
+
+**data**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| url | string | — | Where to connect. For `"websocket"` and `"peer"`: `ws://` or `wss://` (or `http(s)://`, read as the same). For `"tcp"` and `"udp"`: `tcp://host:port` or `udp://host:port`. Without one, nothing is opened |
+| transport | string | "websocket" | `"websocket"` (every machine); `"tcp"`, `"udp"` (only where the game is a program; see `state.available`); `"peer"` (a direct connection between players, made by the means below) |
+| protocols | string[] | — | Sub-protocols asked for, in order of preference (a WebSocket's). The one the other end chose is in `state.protocol` |
+| headers | object | {} | Header names to values sent when the connection is made, where the transport has them (a native WebSocket does; a page's does not, and these are named in `state.ignored`) |
+| framing | string | "length" | For `"tcp"` only, which has no messages of its own: `"length"` (each is sent behind four bytes, big-endian, of how long it is), `"line"` (text, each ended by a line feed) or `"none"` (what arrives is delivered as it arrives, in pieces, and what is sent is sent as it is) |
+| outbox | object[] | [] | Messages to send (above): `{ id, kind, data, delivery, key, ttl, pack }`. `kind` is `"text"` (`data` is the text, sent as UTF-8), `"json"` (`data` is any value, sent as its JSON text), `"binary"` (`data` is base64 of the bytes) or `"packed"` (`data` is a list of values, `pack` names how they are laid out: see *Compact messages*). `delivery`, `key` and `ttl` are explained under *Delivery*; `delivery` defaults to `"reliable"` |
+| packs | object | {} | Layouts for compact messages, by name: `{ name: { tag, format } }` (see *Compact messages*) |
+| ack | integer | 0 | The greatest `seq` of `state.inbox` that the document has read (above) |
+| inboxLimit | integer | 256 | The most unacknowledged messages kept |
+| reconnect | object | — | `{ delay, backoff, max }`: when the connection ends or fails to open, try again after `delay` seconds (default 1), each time `backoff` times as long as the time before (default 2, up to 30 seconds), at most `max` times (0 or absent, no limit). Absent: do not reconnect |
+| heartbeat | number | 0 | Seconds between pings, if above zero (the connection's own ping where it has one, else a message of the runtime's own that the other end need not understand: an empty text message); the time a round trip took is in `state.latency`. A connection that answers nothing for three beats is closed (code 4000) |
+| streams | object[] | [] | Sound and pictures sent and received over this connection (below) |
+| receive | object | {} | What to do with what arrives: `{ json }`, `json` true (the default) parses a text message that is a JSON object or list into `kind` `"json"`, and false leaves it `"text"`. A text that does not parse stays text |
+| room | string | — | For `"peer"` only: the name of the room to join (below) |
+| revision | integer | 0 | Changing it opens the connection again |
+| enabled | boolean | true | False closes the connection (code 1000) and keeps the component |
+
+**state**
+
+| Field | Type | Meaning |
+|---|---|---|
+| available | boolean | The machine can open this `transport` |
+| status | string | `"connecting"` from the frame after the connection is begun; `"open"`; `"closing"`; `"closed"` when a connection that had opened has ended (its `code` and `reason` say how); `"failed"` when one could not be opened (its `error` says why); `"waiting"` between a failure or a close and the next try of `reconnect`. Absent until the first attempt (`enabled` false, or no `url`) |
+| revision | integer | The revision the state is of |
+| error | string | Present only when `status` is `"failed"` or a close was not clean: `"unavailable"` (the machine cannot open this transport), `"refused"` (the host or the player did not allow it, or the other end did), `"network"`, `"timeout"`, `"invalid"` (the data does not make a connection), or the host's own words |
+| code, reason | integer, string | How a connection that ended did so (a WebSocket's close code and reason; for others 1000 for an end by either side's choice, 1006 for one that was lost) |
+| protocol | string | The sub-protocol agreed, if there was one |
+| attempts | integer | Tries made since the last time the connection was `"open"` (0 when it is) |
+| sent | integer | The greatest `outbox` `id` handed to the connection |
+| refused | integer | Messages not sent for an `id` that did not grow |
+| inbox | object[] | Messages arrived and not acknowledged: `{ seq, kind, data, delivery, at, from, pack }`. `kind` is `"text"` (`data` is the text), `"json"` (a text that is JSON, parsed when `receive.json` is true, the default: `data` is the value), `"binary"` (`data` is base64) or `"packed"` (`data` is the list of values and `pack` is the name of the layout). `delivery` is how it came (`"reliable"` or `"unreliable"`). `at` is the time on `time.state` that it arrived. `from` is the peer's id, for `"peer"`; absent otherwise |
+| dropped | integer | Messages lost for want of room in `inbox` |
+| queued | integer | Bytes handed to the connection and not yet sent on by it (a document that sends faster than it goes can see it grow, and wait) |
+| delivery | string[] | What the connection can do: `["reliable"]`, `["unreliable"]` or `["reliable", "unreliable"]` (see *Delivery*) |
+| maxMessage | integer | The most bytes an `"unreliable"` message may be (see *Delivery*). Absent when the connection has no unreliable delivery |
+| lost | integer | Unreliable messages that were not sent: ended their `ttl` waiting, or were taken by a later one with the same `key` |
+| latency | number | Seconds a round trip took at the last heartbeat. Absent without one |
+| ignored | string[] | Names of `headers` that were not sent. Absent when none |
+| streams | object[] | One for each of `data.streams`: `{ name, status, level, size, bitrate }` (below) |
+| peers | object[] | For `"peer"`: who is in the room: `{ id, status }` where `status` is `"connecting"`, `"open"` or `"closed"` |
+| self | string | For `"peer"`: this player's own id in the room |
+
+**Delivery.** A message is *reliable* (`delivery` `"reliable"`, the default): it arrives, once, in the order it was sent, which is what chat, trades and the commands of a game need, and which costs time when the network loses something, since everything behind it waits for it. Or it is *unreliable* (`"unreliable"`): it is sent once and is let go if it is lost, and one sent after it may arrive before it; that is what a position that will be sent again in a tenth of a second needs, since an old one is of no use and a new one should not wait behind it. What a connection can do is in `state.delivery`:
+
+| `transport` | reliable | unreliable |
+|---|---|---|
+| `"websocket"` | yes | no |
+| `"tcp"` | yes | no |
+| `"udp"` | no | yes |
+| `"peer"` | yes (an ordered, reliable data channel) | yes (a second data channel that is unordered and does not resend) |
+
+A message is sent in the way it asks for where the connection can, and where it cannot: an unreliable message on a connection that has only reliable delivery is sent reliably (it is better late than lost, and a document that wants it lost can read `state.delivery`), and a reliable message on a connection that has only unreliable delivery is not sent and is counted in `state.refused`. An unreliable message may be no more than `state.maxMessage` bytes (1 200, so that it fits in a packet; a native host may allow more and says so), and a longer one is refused in the same way. Each message may also have:
+
+- `key` (string): of the unreliable messages that are waiting to be sent, only the last of those that have the same `key` is sent, and the earlier ones are counted in `state.lost`. A document that sends where the player is, every frame, with `key` `"pos"`, never sends more than the connection can carry, and never an old position behind a new one.
+- `ttl` (seconds): an unreliable message that has waited this long without being handed to the connection is not sent, and is counted in `state.lost`. Without it, it waits as long as a reliable one.
+
+`id` has the meaning it had under *Messages go out through `outbox`*: an unreliable message is *handed over* in order of `id`, and what happens to it after that is the network's. `state.sent` includes it. Over `"udp"` each message is one datagram.
+
+**Compact messages.** A text message that is JSON is easy to write and costs a great deal of room; a game that sends a hundred positions a second sends them in bytes. A *pack* is a layout for a message of bytes, so that the document writes and reads lists of numbers and the runtime makes and reads the bytes. `packs` names them: `{ tag, format }`, where `tag` is an integer from 0 to 255 and is the first byte of every message of that layout (it is how a receiver tells which layout one is: no two packs of one component have the same `tag`), and `format` is a list that says what follows, all numbers big-endian:
+
+| Format | Is |
+|---|---|
+| `"B"`, `"b"` | An unsigned, a signed, 8-bit integer |
+| `"H"`, `"h"` | An unsigned, a signed, 16-bit integer |
+| `"I"`, `"i"` | An unsigned, a signed, 32-bit integer |
+| `"f"`, `"d"` | A 32-bit, a 64-bit, floating-point number |
+| `"?"` | A truth, in a byte |
+| `"s"` | Text: two bytes (unsigned) of how many bytes of UTF-8, then them |
+| `"y"` | Bytes: two bytes (unsigned) of how many, then them (in `data` it is base64) |
+| a number ending in `/n` | An integer of one of the sizes above, `"h/100"`, that is divided by `n` when it is read and multiplied by it, and rounded, when it is written: a number with a fixed number of places, in less room than a float (`"h/100"` is a metre to a hundredth and a range of ±327 m) |
+| a list as the *last* item | A record, itself a format, that is repeated to the end of the message: `["B", ["H", "h/100", "h/100"]]` is a byte and then as many triples as fit |
+
+A message is sent with `kind` `"packed"`, `pack` naming the layout and `data` the values, in order, flat (the records of a final list follow one another in `data`: `[3, 17, 120.5, -4.25, 18, 99, 7.5]` is a 3 and two records of three). The number of values, and each one's fitting its type (a text where a number goes, an integer out of range), is checked, and a message that does not fit is not sent and is counted in `state.refused`. A message that arrives as bytes whose first byte is the `tag` of a pack is delivered as `kind` `"packed"` with `pack` and `data` the values read back (records flat, as they were written); one that is shorter than its layout is not delivered and is counted in `state.dropped`. A binary message whose first byte is no tag stays `"binary"`. When `streams` is not empty (below) the byte that tells a stream's chunk from a document's message (`0`, a document's) comes first and the `tag` after it, and a pack's layout is in the bytes that follow, unchanged.
+
+**Sound and pictures.** A document that wants to send or receive live sound or pictures lists them in `streams`; each is `{ name, direction, kind, source, bitrate, size, fps, channel }`:
+
+| Field | Meaning |
+|---|---|
+| name | What it is called in the document, and in the location that names it (below). Unique in the list |
+| direction | `"send"` or `"receive"` |
+| kind | `"audio"` or `"video"` |
+| source | For `"send"`: `"microphone"`, `"camera"`, `"screen"` (what the machine offers; the player is asked first and may say no, and the machine shows that it is in use for as long as it is), or the location of a sound (`audio`, §2.3.11) or of a picture or video that the document already has, so that a game can send what it plays. Absent for `"receive"` |
+| bitrate | Bits a second to aim for (default 32 000 for sound, 800 000 for pictures). The machine may use less |
+| size | `[width, height]` of pictures to send (default [640, 360]); the machine may send less |
+| fps | Pictures a second to send (default 24) |
+| channel | An integer 1 to 255 that tells this stream from the others on the wire (default: its place in the list, from 1). The two ends must agree on it for `"websocket"`, `"tcp"` and `"udp"`; for `"peer"` it is given by the connection's own track and is not needed |
+
+How a stream is coded is the machine's; a game that is to be played on more than one kind of machine uses only the codecs they share, which are Opus for sound and VP8 or H.264 for pictures, and a machine that cannot make or play one says so in `state.streams` (`status` `"unsupported"`) and does not guess.
+
+*Over a plain connection* (`"websocket"`, `"tcp"` or `"udp"`) the stream is carried as binary messages. When `streams` is not empty, every binary message on the connection, the document's own as well, begins with one byte that says which kind it is: `0` is a message of the document's (the rest is `data`), and `1` is a chunk of a stream, and then follow one byte of `channel`, one byte of flags (bit 0 set: a picture that a decoder can begin from; bit 1 set: the last chunk of a frame), four bytes, big-endian, of milliseconds on the sender's own clock, and the coded bytes. Text messages carry no such byte and are never a stream's. A server that only passes messages on (a relay) needs to look at nothing but this first byte, and at the channel if it chooses who gets what. A chunk that arrives for a channel that is not listed is dropped.
+
+*Over `"peer"`* the machines are joined to each other directly by the means a browser calls WebRTC, which is what makes the delay small enough for a conversation: the sound and pictures go on tracks and the document's own messages go on a reliable, ordered data channel. The `url` is a *signalling* server, a WebSocket that passes small text messages between the players of a room so that they can find one another; it carries nothing else. The messages are JSON, each `{ "t": type, "room", "from", "to", ... }`: `"join"` (the runtime sends it when the connection opens; the server answers with `"peers"`, a list of the ids in the room, and tells the others with `"join"` and `"leave"`), `"offer"` and `"answer"` (with `"sdp"`) and `"candidate"` (with `"candidate"`), each sent to one `"to"` and passed by the server to it with `"from"` set to the sender. A server that does this much serves any `"peer"` document, and the document never sees these messages. The messages the document sends with `outbox` go to everyone in the room (a document that means one player puts who it is for in the message's data); each message in `inbox` has `from`.
+
+*What is received.* A received stream is not in `state` (that would be a flood), but a thing that can be named, and wherever a component takes a `source` that is a location of a sound or a picture, it may be given the location `stream:` followed by the path of the entity that has the socket, `#`, and the stream's name (`stream:world.voice#alice`). An `audio` whose `source` it is plays it (and, if `spatial`, from its entity, so that a voice comes from the one who speaks); a `texture` whose `source` it is shows the latest picture, and so does any material map that reads one. For `"peer"`, where each player may send streams of the same name, the name has `@` and the player's id after it (`#cam@7f3a`), and `state.streams` has one entry for each. A stream that has nothing yet is silent, or is the picture it was last (blank at first), and its entry's `status` says why: `"waiting"` (nothing has come), `"live"`, `"ended"` (the other end stopped it), `"denied"` (the player said no to the microphone or camera, for a `"send"`) or `"unsupported"`. `level` is how loud the sound is now, 0 to 1, for a voice meter or for a game that listens; `size` is the picture's width and height, once there is one; `bitrate` is what is actually being sent or received.
+
+**What a machine allows is its own.** A page is held to `ws://` and `wss://` (and a page served over `https` to `wss://`), to the microphone and camera only after the player agrees, and to no `"tcp"` or `"udp"`; a program may be allowed all of them, and a host may ask the player before a document reaches a machine it was not loaded from. Sound and pictures are only ever sent after the player has agreed to *that* stream, and a host shall make it plain, as long as it lasts, that the microphone, camera or screen is in use. Everything a document sends or is sent is as safe as the other end: a document shall treat what is in `inbox` as untrusted, as it would anything a stranger typed, and a game that lets players act on one another shall have a server decide what happens, and not the other players' machines.
+
 ## 2.4 - Scripts
 
 ### 2.4.1 - Blunt Scripts
