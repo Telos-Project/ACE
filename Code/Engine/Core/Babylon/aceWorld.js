@@ -3759,7 +3759,7 @@
 				latched = latched || ready;
 
 				if(!status.textContent.startsWith("Problem"))
-					status.textContent = latched ? (cover.ready || "") : (cover.status || "") + (cover.status ? ": " : "") + done + " of " + total + ".";
+					status.textContent = latched ? (cover.ready || "") : (cover.status || "") + (cover.status ? ": " : "") + (cover.percent ? (total > 0 ? Math.floor(100 * done / total) : 0) + "%" : done + " of " + total + ".");
 
 				if(quiet >= 8 && root.performance.now() - started > minimum && warming < 2 && root.performance.now() - started < timeout) {
 
