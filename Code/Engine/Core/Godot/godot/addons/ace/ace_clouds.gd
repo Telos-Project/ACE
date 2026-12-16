@@ -66,6 +66,21 @@ func update(runtime, instance: Dictionary) -> void:
 	var data: Dictionary = instance["data"]
 	var look = runtime.scene_look()
 	var material: ShaderMaterial = object["material"]
+
+	## A field that the document changes (the opening's gold sky in place of
+	## the day's) is made again, with its new look.
+	var seen = str([data.get("altitude"), data.get("thickness"), data.get("cover"), data.get("cell"), data.get("range"), data.get("seed"), data.get("lit"), data.get("shade"), data.get("opacity")])
+
+	if object.get("seen") != seen:
+		object["seen"] = seen
+		object["built"] = null
+		object["sorted"] = null
+
+		material.set_shader_parameter("base", float(data.get("altitude", 1400)))
+		material.set_shader_parameter("tall", float(data.get("thickness", 520)))
+		material.set_shader_parameter("opacity", float(data.get("opacity", 1)))
+		material.set_shader_parameter("litColor", runtime._ops.vector(data.get("lit"), Vector3(1, 0.98, 0.94)))
+		material.set_shader_parameter("shadeColor", runtime._ops.vector(data.get("shade"), Vector3(0.66, 0.71, 0.8)))
 	var eye = camera.global_position
 	var wind = data.get("wind") if data.get("wind") is Array else [6, 2.5]
 	var seconds = float(Time.get_ticks_msec() % 36000000) / 1000.0

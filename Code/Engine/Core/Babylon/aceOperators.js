@@ -453,6 +453,10 @@
 				if(data.spatial === true)
 					object.sound.attachToMesh(nodeFor(context, instance.entity));
 
+				/* a directional source: heard fully within the inner angle, at `gain` beyond the outer (degrees) */
+				if(data.spatial === true && Array.isArray(data.cone) && object.sound.setDirectionalCone != null)
+					object.sound.setDirectionalCone(data.cone[0], data.cone[1], data.cone[2]);
+
 			}).catch(() => attempt(index + 1));
 		};
 
@@ -2877,6 +2881,10 @@
 				let object = { texture: null, shape: null };
 
 				let configure = texture => {
+
+					/* samples that are not colours (a height, a normal, a mask) are read as they are, not as sRGB */
+					if(data.srgb === false)
+						texture.gammaSpace = false;
 
 					if(data.cube === true) {
 

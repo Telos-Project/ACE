@@ -131,6 +131,12 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed:
 		_gesture = true
 
+		if not event.echo:
+			var code = _code_of(event)
+
+			if code != "" and not (code in _tapped):
+				_tapped.append(code)
+
 	if event is InputEventMouseButton:
 		_gesture = true
 
@@ -1159,6 +1165,9 @@ func _change(instance: Dictionary, _previous: Dictionary) -> void:
 				typography.apply(self, instance, instance["object"])
 		"animation":
 			_ops.apply_clip(self, instance, instance["object"])
+		"audio":
+			if instance["object"].get("player") != null:
+				_ops.apply_audio(instance["object"]["player"], instance["data"])
 		"particles":
 			particles.apply(self, instance, instance["object"])
 		"mesh":
@@ -1250,10 +1259,12 @@ func _update_one(instance: Dictionary) -> void:
 				if (frame + int(instance.get("turn", 0))) % 4 != 0:
 					return
 
+				var running = motion.current_animation != ""
+
 				set_state(instance["record"], {
 					"playing": motion.is_playing(),
-					"time": motion.current_animation_position,
-					"duration": motion.current_animation_length
+					"time": motion.current_animation_position if running else 0.0,
+					"duration": motion.current_animation_length if running else 0.0
 				})
 
 
@@ -1646,7 +1657,7 @@ func _owner_of(node) -> Array:
 	var current = node
 
 	while current != null:
-		var key = current.get_meta("ace_entity", null)
+		var key = current.get_meta("ace_entity") if current.has_meta("ace_entity") else null
 
 		if key != null:
 			return Array(str(key).split("/")) if str(key) != "" else []
@@ -1782,11 +1793,12 @@ func _reflect() -> void:
 		## attributed however the node has been reparented.
 		node.set_meta("ace_entity", record["key"])
 
+		## (An entity nested in this one has an identity of its own, which is not this.)
 		for child in node.get_children():
-			if child is Node3D:
+			if child is Node3D and not child.has_meta("ace_entity"):
 				child.set_meta("ace_entity", record["key"])
 				for grand in child.get_children():
-					if grand is Node3D:
+					if grand is Node3D and not grand.has_meta("ace_entity"):
 						grand.set_meta("ace_entity", record["key"])
 
 		var world = node.global_position
@@ -2095,14 +2107,51 @@ func _sync(delta: float) -> void:
 		_: Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 
 
+## The keys, by the names of the browser's `KeyboardEvent.code`: a letter is
+## `KeyA`, a digit `Digit1`, and the rest are named as below.
 const KEYS = {
-	"KeyW": KEY_W, "KeyA": KEY_A, "KeyS": KEY_S, "KeyD": KEY_D,
-	"KeyQ": KEY_Q, "KeyE": KEY_E, "KeyZ": KEY_Z, "KeyX": KEY_X,
-	"KeyC": KEY_C, "Space": KEY_SPACE, "Enter": KEY_ENTER,
+	"Space": KEY_SPACE, "Enter": KEY_ENTER, "Escape": KEY_ESCAPE, "Tab": KEY_TAB,
+	"Backspace": KEY_BACKSPACE, "Delete": KEY_DELETE, "Insert": KEY_INSERT,
+	"Home": KEY_HOME, "End": KEY_END, "PageUp": KEY_PAGEUP, "PageDown": KEY_PAGEDOWN,
 	"ShiftLeft": KEY_SHIFT, "ShiftRight": KEY_SHIFT,
-	"ArrowUp": KEY_UP, "ArrowDown": KEY_DOWN,
-	"ArrowLeft": KEY_LEFT, "ArrowRight": KEY_RIGHT
+	"ControlLeft": KEY_CTRL, "ControlRight": KEY_CTRL,
+	"AltLeft": KEY_ALT, "AltRight": KEY_ALT,
+	"ArrowUp": KEY_UP, "ArrowDown": KEY_DOWN, "ArrowLeft": KEY_LEFT, "ArrowRight": KEY_RIGHT,
+	"Minus": KEY_MINUS, "Equal": KEY_EQUAL, "Comma": KEY_COMMA, "Period": KEY_PERIOD,
+	"Slash": KEY_SLASH, "Semicolon": KEY_SEMICOLON, "Quote": KEY_APOSTROPHE,
+	"BracketLeft": KEY_BRACKETLEFT, "BracketRight": KEY_BRACKETRIGHT,
+	"Backslash": KEY_BACKSLASH, "Backquote": KEY_QUOTELEFT
 }
+
+var _key_map: Dictionary = {}
+var _tapped: Array = []
+
+
+func _key_table() -> Dictionary:
+	if _key_map.is_empty():
+		_key_map = KEYS.duplicate()
+
+		for index in 26:
+			_key_map["Key" + String.chr(65 + index)] = KEY_A + index
+
+		for digit in 10:
+			_key_map["Digit" + str(digit)] = KEY_0 + digit
+
+		for number in range(1, 13):
+			_key_map["F" + str(number)] = KEY_F1 + number - 1
+
+	return _key_map
+
+
+func _code_of(event: InputEventKey) -> String:
+	var table = _key_table()
+	var found = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+
+	for name in table.keys():
+		if table[name] == found:
+			return name
+
+	return ""
 
 
 func _publish(controllers: Dictionary, alias: String, device: String,
@@ -2128,9 +2177,18 @@ func _publish(controllers: Dictionary, alias: String, device: String,
 func _gather_keyboard(controllers: Dictionary) -> void:
 	var digital = []
 
-	for name in KEYS.keys():
-		if Input.is_key_pressed(KEYS[name]):
+	var table = _key_table()
+
+	for name in table.keys():
+		if Input.is_physical_key_pressed(table[name]):
 			digital.append(name)
+
+	## A key tapped and let go between two frames is still struck in one.
+	for name in _tapped:
+		if not (name in digital):
+			digital.append(name)
+
+	_tapped = []
 
 	## `ACE_KEYS` is `frame:Key,frame:Key`: a key held for three frames, for a test
 	for entry in OS.get_environment("ACE_KEYS").split(",", false):
@@ -2138,6 +2196,7 @@ func _gather_keyboard(controllers: Dictionary) -> void:
 
 		if pair.size() == 2 and frame >= int(pair[0]) and frame < int(pair[0]) + 3 and not (pair[1] in digital):
 			digital.append(pair[1])
+			_gesture = true
 
 	var previous: Array = _previous_keys.get("keyboard-0", [])
 

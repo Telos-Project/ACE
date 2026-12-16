@@ -34,6 +34,8 @@
 
 local AceOperators = {}
 
+AceOperators.ABSENT = "\0absent"
+
 export type Runtime = {
 	report: (self: Runtime, type_: string, hook: string, message: string) -> (),
 	setState: (self: Runtime, record: { id: any, key: string }, values: { [string]: any }) -> (),
@@ -63,6 +65,9 @@ function AceOperators.table(): { [string]: { order: number } }
 		audio = { order = 0 },
 		query = { order = 40 },
 		script = { order = 0 },
+		http = { order = 0 },
+		command = { order = 0 },
+		socket = { order = 0 },
 	}
 end
 
@@ -187,6 +192,8 @@ function AceOperators.create(runtime: Runtime, type_: string, instance: any): an
 	if type_ == "animation" then return AceOperators.animation(runtime, instance) end
 	if type_ == "query" then return {} end
 	if type_ == "script" then return {} end
+	if type_ == "http" then return AceOperators.http(runtime, instance) end
+	if type_ == "command" or type_ == "socket" then return AceOperators.unavailable(runtime, type_, instance) end
 
 	runtime:report(type_, "create", "no operator for component type")
 
@@ -754,6 +761,146 @@ function AceOperators.animation(runtime: Runtime, instance: any): { [string]: an
 	end
 
 	return { animator = animator, track = nil, clip = nil }
+end
+
+-- ------------------------------------------------------------------ network
+
+-- A request to the network (ACE Liberty §2.3.31), by HttpService, which a
+-- server may use when the experience has allowed it. It is made once when the
+-- component first appears and again each time `revision` changes, and is
+-- answered after the frame that made it.
+
+local FORBIDDEN = { "content-length", "host", "connection", "transfer-encoding", "user-agent" }
+
+local function request(runtime: Runtime, instance: any, object: { [string]: any })
+
+	local data = instance.data
+	local HttpService = game:GetService("HttpService")
+
+	object.revision = (object.revision or 0) + 1
+
+	local mine = object.revision
+
+	object.sent = data.revision or 0
+
+	if not AceOperators.truthy(data.enabled, true) or type(data.url) ~= "string" or data.url == "" then
+		runtime:setState(instance.record, {
+			status = AceOperators.ABSENT, response = AceOperators.ABSENT, error = AceOperators.ABSENT,
+		})
+		return
+	end
+
+	if data.bodyEncoding == "base64" or data.responseEncoding == "base64" then
+		runtime:setState(instance.record, {
+			status = "failed", error = "invalid", response = AceOperators.ABSENT,
+		})
+		runtime:report("http", "request", "base64 bodies are not supported on Roblox")
+		return
+	end
+
+	local headers: { [string]: string } = {}
+	local ignored: { string } = {}
+
+	if type(data.headers) == "table" then
+
+		for name, value in pairs(data.headers :: { [string]: any }) do
+
+			if table.find(FORBIDDEN, string.lower(name)) ~= nil then
+				table.insert(ignored, name)
+			else
+				headers[name] = tostring(value)
+			end
+		end
+	end
+
+	local method = string.upper(if type(data.method) == "string" then data.method else "GET")
+	local began = os.clock()
+
+	runtime:setState(instance.record, {
+		status = "pending", revision = object.sent,
+		response = AceOperators.ABSENT, error = AceOperators.ABSENT, elapsed = AceOperators.ABSENT,
+		ignored = if #ignored > 0 then ignored else AceOperators.ABSENT,
+	})
+
+	task.spawn(function()
+
+		local ok, answer = pcall(function()
+
+			return HttpService:RequestAsync({
+				Url = data.url,
+				Method = method,
+				Headers = headers,
+				Body = if method ~= "GET" and method ~= "HEAD" and type(data.body) == "string" then data.body else nil,
+			})
+		end)
+
+		-- a newer request has been made since: this answer is thrown away
+		if object.revision ~= mine then
+			return
+		end
+
+		if not ok then
+
+			local words = tostring(answer)
+
+			runtime:setState(instance.record, {
+				status = "failed",
+				error = if string.find(string.lower(words), "timed out", 1, true) then "timeout"
+					elseif string.find(string.lower(words), "not enabled", 1, true) then "refused"
+					else "network",
+				elapsed = os.clock() - began,
+			})
+
+			return
+		end
+
+		local seen: { [string]: string } = {}
+
+		for name, value in pairs(answer.Headers) do
+			seen[string.lower(name)] = tostring(value)
+		end
+
+		runtime:setState(instance.record, {
+			status = "complete",
+			response = {
+				url = data.url,
+				status = answer.StatusCode,
+				statusText = answer.StatusMessage,
+				headers = seen,
+				body = if method == "HEAD" then "" else answer.Body,
+			},
+			elapsed = os.clock() - began,
+		})
+	end)
+end
+
+function AceOperators.http(runtime: Runtime, instance: any): { [string]: any }
+
+	local object: { [string]: any } = { revision = 0, sent = 0 }
+
+	request(runtime, instance, object)
+
+	return object
+end
+
+-- Called when the data of a component changes.
+function AceOperators.httpChanged(runtime: Runtime, instance: any)
+
+	local object = instance.object :: { [string]: any }
+
+	if (instance.data.revision or 0) ~= object.sent then
+		request(runtime, instance, object)
+	end
+end
+
+-- A component that Roblox cannot carry out: a program cannot be started from
+-- a game server, and a raw socket is not offered. It is there, and says so.
+function AceOperators.unavailable(runtime: Runtime, type_: string, instance: any): { [string]: any }
+
+	runtime:setState(instance.record, { status = "failed", error = "refused" })
+	runtime:report(type_, "create", "Roblox does not offer this to an experience")
+
+	return {}
 end
 
 -- ------------------------------------------------------------------- destroy

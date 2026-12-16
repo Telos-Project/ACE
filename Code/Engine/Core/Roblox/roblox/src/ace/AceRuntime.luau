@@ -175,8 +175,10 @@ function AceRuntime.setState(self: Runtime, record: { id: any, key: string }, va
 		self.state[id] = {}
 	end
 
+	-- a field that does not apply is absent, which a table cannot say of a nil
+	-- in a constructor: AceOperators.ABSENT removes it
 	for key, value in pairs(values) do
-		self.state[id][key] = value
+		self.state[id][key] = if value == AceOperators.ABSENT then nil else value
 	end
 end
 
@@ -524,6 +526,8 @@ function AceRuntime._reconcile(self: Runtime)
 
 		if living.type == "material" then
 			AceOperators.applyMaterial(self :: any, living, living.object)
+		elseif living.type == "http" then
+			AceOperators.httpChanged(self :: any, living)
 		end
 	end
 end

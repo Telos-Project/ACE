@@ -9,12 +9,161 @@ extends RefCounted
 const RECORD = 5
 
 
+## What `sway`, `skin` and `lit` (§2.3.19) ask of the way the instances are
+## drawn, in one shader of the adapter's own: the tops are blown about, the
+## surface is painted with a picture laid on in the world from three directions
+## and lit as the ground is, and the back of a surface is lit as its front is.
+const LOOK := """shader_type spatial;
+render_mode cull_disabled;
+
+uniform vec4 albedo_color : source_color = vec4(1.0);
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform bool has_tex = false;
+uniform bool vertex_colour = false;
+uniform float scissor = -1.0;
+uniform float roughness_value = 1.0;
+uniform bool use_skin = false;
+uniform sampler2D skin_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform float tile = 8.0;
+uniform float desaturate = 0.4;
+uniform float shade = 1.0;
+uniform vec3 tint = vec3(1.0);
+uniform float soften = 0.35;
+uniform bool lit_up = false;
+uniform float sway_amount = 0.0;
+uniform float sway_speed = 1.0;
+uniform float sway_scale = 0.3;
+
+varying vec3 wpos;
+varying vec3 wnorm;
+
+void vertex() {
+	vec4 w = MODEL_MATRIX * vec4(VERTEX, 1.0);
+	vec3 origin = MODEL_MATRIX[3].xyz;
+	float h = clamp((w.y - origin.y) / 0.5, 0.0, 1.0);
+	h *= h;
+	float phase = TIME * sway_speed + (origin.x + origin.z * 0.7) * sway_scale;
+	vec3 blow = vec3(sin(phase), 0.0, cos(phase * 0.83)) * sway_amount * h;
+	w.xyz += blow;
+	wpos = w.xyz;
+	wnorm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	VERTEX = (inverse(MODEL_MATRIX) * w).xyz;
+}
+
+void fragment() {
+	vec4 c = albedo_color;
+	if (has_tex) c *= texture(albedo_tex, UV);
+	if (vertex_colour) c *= COLOR;
+	if (scissor >= 0.0 && c.a < scissor) discard;
+	vec3 colour = c.rgb;
+
+	if (use_skin) {
+		vec3 n = pow(abs(wnorm), vec3(4.0));
+		n /= max(n.x + n.y + n.z, 0.0001);
+		vec3 t = texture(skin_tex, wpos.zy / tile).rgb * n.x + texture(skin_tex, wpos.xz / tile).rgb * n.y + texture(skin_tex, wpos.xy / tile).rgb * n.z;
+		float grey = dot(t, vec3(0.299, 0.587, 0.114));
+		colour = mix(t, vec3(grey), desaturate) * shade * tint;
+		vec3 up = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+		NORMAL = normalize(mix(NORMAL, up, soften));
+		ROUGHNESS = 1.0;
+	} else {
+		ROUGHNESS = roughness_value;
+	}
+
+	if (lit_up && !FRONT_FACING) NORMAL = -NORMAL;
+
+	ALBEDO = colour;
+}
+"""
+
+static var _look_shader: Shader = null
+
+
+## The material for one surface of a model, or null when nothing is asked.
+func _look(runtime, data: Dictionary, surface: Material) -> ShaderMaterial:
+	var sway = data.get("sway")
+	var skin = data.get("skin")
+
+	if not (sway is Dictionary) and not (skin is Dictionary) and data.get("lit") != "up":
+		return null
+
+	if _look_shader == null:
+		_look_shader = Shader.new()
+		_look_shader.code = LOOK
+
+	var made = ShaderMaterial.new()
+	made.shader = _look_shader
+
+	if surface is BaseMaterial3D:
+		made.set_shader_parameter("albedo_color", surface.albedo_color)
+		made.set_shader_parameter("roughness_value", surface.roughness)
+
+		made.set_shader_parameter("vertex_colour", surface.vertex_color_use_as_albedo)
+
+		if surface.albedo_texture != null:
+			made.set_shader_parameter("albedo_tex", surface.albedo_texture)
+			made.set_shader_parameter("has_tex", true)
+
+		if surface.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR:
+			made.set_shader_parameter("scissor", surface.alpha_scissor_threshold)
+
+	if sway is Dictionary:
+		made.set_shader_parameter("sway_amount", float(sway.get("amount", 0.0)))
+		made.set_shader_parameter("sway_speed", float(sway.get("speed", 1.0)))
+		made.set_shader_parameter("sway_scale", float(sway.get("scale", 0.3)))
+
+	if skin is Dictionary:
+		var picture = runtime.load_asset(skin.get("base")) if skin.get("base") is String else null
+
+		if picture is Texture2D:
+			made.set_shader_parameter("use_skin", true)
+			made.set_shader_parameter("skin_tex", picture)
+			made.set_shader_parameter("tile", float(skin.get("tile", 8.0)))
+			made.set_shader_parameter("desaturate", float(skin.get("desaturate", 0.4)))
+			made.set_shader_parameter("shade", float(skin.get("shade", 1.0)))
+			made.set_shader_parameter("tint", runtime._ops.vector(skin.get("tint"), Vector3(1, 1, 1)))
+			made.set_shader_parameter("soften", float(skin.get("soften", 0.35)))
+
+	made.set_shader_parameter("lit_up", data.get("lit") == "up")
+
+	return made
+
+
+## The model as it is to be drawn: a copy, once for each, with a look of its own
+## on each surface where one is asked for.
+func _painted(runtime, data: Dictionary, object: Dictionary, mesh: Mesh) -> Mesh:
+	var key = mesh.get_instance_id()
+
+	if object["looks"].has(key):
+		return object["looks"][key]
+
+	var copy = mesh
+
+	if mesh.get_surface_count() > 0:
+		var made = mesh.duplicate()
+		var changed = false
+
+		for surface in mesh.get_surface_count():
+			var look = _look(runtime, data, mesh.surface_get_material(surface))
+
+			if look != null:
+				made.surface_set_material(surface, look)
+				changed = true
+
+		if changed:
+			copy = made
+
+	object["looks"][key] = copy
+
+	return copy
+
+
 func create(runtime, instance: Dictionary) -> Dictionary:
 	var data: Dictionary = instance["data"]
 	var object = {
 		"ready": false, "models": [], "buckets": {}, "count": 0, "frame": 0,
 		"last": null, "pending": false, "holder": runtime.node_for(instance["entity"]),
-		"supers": {}, "dirty": {}, "asleep": false, "nodes": []
+		"supers": {}, "dirty": {}, "asleep": false, "nodes": [], "looks": {}
 	}
 
 	var locations = _list(data.get("table"))
@@ -435,6 +584,9 @@ func _build(runtime, instance: Dictionary, object: Dictionary, buckets: Array, l
 		drawn.name = "scatter"
 		drawn.multimesh = multi
 		drawn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+		drawn.multimesh.mesh = _painted(runtime, instance["data"], object, part["mesh"])
+
 		holder.add_child(drawn)
 		made.append(drawn)
 

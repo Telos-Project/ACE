@@ -536,7 +536,68 @@ func _cube(runtime, sources: Array, faces: Array) -> Cubemap:
 	return null
 
 
+## A surface that passes from one picture to another by its height (`maps.mix`,
+## the role `ace.mix`): all of the second within a quarter of `mixRho` below the
+## height of the mesh's own origin, and the base from there, over the next
+## `mixRho` and a half, on.
+const MIX := """shader_type spatial;
+render_mode cull_disabled;
+
+uniform vec4 tint : source_color = vec4(1.0);
+uniform float rho = 10.0;
+uniform float roughness_value = 1.0;
+uniform float normal_depth = 0.5;
+uniform sampler2D base_map : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D mix_map : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D normal_map : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform bool has_normal = false;
+
+varying float world_y;
+varying float top_y;
+
+void vertex() {
+	world_y = (MODEL_MATRIX * vec4(VERTEX, 1.0)).y;
+	top_y = MODEL_MATRIX[3].y;
+}
+
+void fragment() {
+	float w = 1.0 - smoothstep(0.25 * rho, 1.7 * rho, top_y - world_y);
+	vec3 a = texture(base_map, UV).rgb;
+	vec3 b = texture(mix_map, UV).rgb;
+	ALBEDO = mix(a, b, w) * tint.rgb;
+	ROUGHNESS = roughness_value;
+	if (has_normal) {
+		NORMAL_MAP = texture(normal_map, UV).rgb;
+		NORMAL_MAP_DEPTH = normal_depth;
+	}
+}
+"""
+
+static var _mix_shader: Shader = null
+
+
+func _mix_material(runtime, instance: Dictionary) -> ShaderMaterial:
+	if _mix_shader == null:
+		_mix_shader = Shader.new()
+		_mix_shader.code = MIX
+
+	var made = ShaderMaterial.new()
+	made.shader = _mix_shader
+
+	return made
+
+
 func _material(runtime, instance: Dictionary) -> Dictionary:
+	var maps = instance["data"].get("maps")
+
+	if maps is Dictionary and maps.has("mix"):
+		var mixed = _mix_material(runtime, instance)
+		var made_object = {"material": mixed}
+
+		apply_material(runtime, instance, made_object)
+
+		return made_object
+
 	var made = StandardMaterial3D.new()
 	var object = {"material": made}
 
@@ -547,6 +608,12 @@ func _material(runtime, instance: Dictionary) -> Dictionary:
 
 func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 	var data: Dictionary = instance["data"]
+
+	if object["material"] is ShaderMaterial:
+		_apply_mix(runtime, instance, object["material"])
+
+		return
+
 	var made: StandardMaterial3D = object["material"]
 
 	var base = colour(data.get("color"), Color(1, 1, 1, 1))
@@ -628,6 +695,41 @@ func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 		_layer(made, data, int(found["data"].get("order", 0)), found["record"]["element"].get("source") != null)
 
 
+func _apply_mix(runtime, instance: Dictionary, made: ShaderMaterial) -> void:
+	var data: Dictionary = instance["data"]
+	var maps: Dictionary = data.get("maps", {})
+	var loaded = true
+
+	made.set_shader_parameter("tint", colour(data.get("color"), Color(1, 1, 1, 1)))
+	made.set_shader_parameter("rho", float(data.get("mixRho", 10.0)))
+	made.set_shader_parameter("roughness_value", float(data.get("roughness", 1.0)))
+	made.set_shader_parameter("normal_depth", float(data.get("bump", 0.5)) * 2.0)
+
+	for slot in ["base", "mix", "normal"]:
+		var value = maps.get(slot)
+		var texture = null
+
+		if value is Dictionary and value.has("texture"):
+			texture = runtime.texture_named(value["texture"])
+		elif value is String:
+			texture = runtime.load_asset(value)
+
+		if texture == null:
+			if value != null:
+				loaded = false
+
+			continue
+
+		match slot:
+			"base": made.set_shader_parameter("base_map", texture)
+			"mix": made.set_shader_parameter("mix_map", texture)
+			"normal":
+				made.set_shader_parameter("normal_map", texture)
+				made.set_shader_parameter("has_normal", true)
+
+	runtime.set_state(instance["record"], {"loaded": loaded})
+
+
 ## A translucent surface has a layer (§2.3.4): a higher one is drawn over a
 ## lower, and one of 10 or more is an overlay, seen through walls.
 ##
@@ -635,13 +737,13 @@ func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 ## that it covers what is behind it very nearly wholly (a panel that is four
 ## fifths opaque as a picture is a dark one on the screen), which is had here by
 ## drawing it twice.
-func _layer(made: StandardMaterial3D, data: Dictionary, order: int, model: bool) -> void:
+func _layer(made, data: Dictionary, order: int, model: bool) -> void:
 	if order == 0:
 		return
 
 	made.render_priority = clampi(order, -128, 126)
 
-	if order >= 10 and not model:
+	if order >= 10 and not model and made is BaseMaterial3D:
 		made.no_depth_test = true
 
 		if made.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
@@ -1217,7 +1319,7 @@ func _audio(runtime, instance: Dictionary) -> Dictionary:
 		return {"player": null}
 
 	player.stream = stream
-	player.volume_db = linear_to_db(maxf(0.0001, float(data.get("volume", 1.0))))
+	apply_audio(player, data)
 
 	runtime.node_for(instance["entity"]).add_child(player)
 
@@ -1234,6 +1336,20 @@ func _audio(runtime, instance: Dictionary) -> Dictionary:
 	runtime.set_state(instance["record"], {"loaded": true, "playing": false})
 
 	return {"player": player}
+
+
+## What of a sound the document may change while it plays: how loud, how fast,
+## and, for a spatial one, how far it carries.
+func apply_audio(player: Node, data: Dictionary) -> void:
+	player.volume_db = linear_to_db(maxf(0.0001, float(data.get("volume", 1.0))))
+	player.pitch_scale = maxf(0.01, float(data.get("rate", 1.0)))
+
+	if player is AudioStreamPlayer3D:
+		var reach = data.get("distance")
+
+		if reach is Array and reach.size() >= 2:
+			player.unit_size = maxf(0.01, float(reach[0]))
+			player.max_distance = float(reach[1])
 
 
 func _animation(runtime, instance: Dictionary) -> Dictionary:

@@ -79,6 +79,12 @@ func _trimesh(node: Node) -> void:
 				child.collision_layer = SOLID
 				child.collision_mask = 0
 
+				## A surface is solid from either side, as a probe from above
+				## or below finds it whichever way its triangles are wound.
+				for shaped in child.get_children():
+					if shaped is CollisionShape3D and shaped.shape is ConcavePolygonShape3D:
+						shaped.shape.backface_collision = true
+
 	for child in node.get_children():
 		if not (child is StaticBody3D):
 			_trimesh(child)

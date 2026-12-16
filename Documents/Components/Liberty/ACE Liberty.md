@@ -2,7 +2,9 @@
 
 ## 1 - Abstract
 
-ACE Liberty is an ACE component protocol. It says what a component looks like in a document, which fields it has, what each field means, and what the player sees and the document can read back as a result.
+ACE Liberty is an ACE component protocol: a codified standard for a set of ACE components that ACE adapters support. It says what a component looks like in a document, which fields it has, what each field means, and what the player sees and the document can read back as a result.
+
+A document is an APInt document in the form of G-Scene, in which entities stand for packages and components for utilities, as ACE defines. A game written to this protocol is written once, and an adapter for any engine renders it; this is ACE's *write once, render anywhere*. In this document a *host* is whatever an adapter runs in or on (an engine, a browser, a player's machine), and an *adapter* is what makes a host play a document.
 
 ## 2 - Contents
 
@@ -584,7 +586,7 @@ Sound, from `source` or `content`.
 | loop | boolean | false | |
 | autoplay | boolean | false | Play once loaded, once the player has acted (see `display.state.gesture`) |
 | distance | vec2 | [1,100] | Reference and maximum distance for spatial falloff |
-| cone | vec3 | — | `{ inner, outer, gain }` for directional sources |
+| cone | vec3 | — | `[inner, outer, gain]` for directional sources: the angles (degrees) of the cone in which the sound is heard whole and beyond which it is heard at `gain`, along the entity's forward direction |
 | play | boolean \| number | — | *Consumable.* Begin playback, optionally at the given offset |
 | stop | boolean | — | *Consumable.* |
 | seek | number | — | *Consumable.* |
@@ -641,13 +643,13 @@ the document's decision, so whatever arrived running is stopped.
 
 ### 2.3.13 - script
 
-Code, from `content` or `source`. See §2.4.
+Code, from `content` or `source`, in the language that `language` names. The code is written as an OQL agnostic script. See §2.4.
 
 **data**
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| language | string | "js" | |
+| language | string | "js" | The language of the code, as a string |
 | mode | string | "blunt" | "blunt" or "agnostic" |
 | output | string | "patch" | "patch" or "override" |
 | input | string | "string" | "string" (the document as text: the form every language has) or "object" (§2.4.5, for the languages that can take one) |
@@ -1770,14 +1772,15 @@ at and a longer to release at.
 
 ## 2.8 - Shaders
 
-Some of what a host draws is drawn by a program for the graphics hardware, a *shader*: the ground of
+Some of what an adapter's host draws is drawn by a program for the graphics hardware, a *shader*:
+the ground of
 a `terrain` (§2.3.18) painted from its splat map, the sea of a `water` (§2.3.24), the puffs of
 `clouds` (§2.3.25), the sway of a plant in the wind, and the like. A shader is written in a language
 that belongs to a graphics interface and not to ACE, so that one written for one interface cannot
 run on another. This section says how a game keeps the shaders it draws with *with the game*, in
 its assets, a version of each for every interface it is to run on, so that one document and one
-folder of assets are the whole game on every host; and what a host does when the shader it needs is
-not there.
+folder of assets are the whole game on every host; and what an adapter does when the shader it
+needs is not there.
 
 A document does not name a shader. The component says what is to be drawn (a terrain, a sea), and
 the *role* of the shader is the host's to know. The roles that ACE defines are:
@@ -1842,7 +1845,7 @@ A manifest is JSON:
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | role | string | — | The role the manifest is for (above) |
-| version | integer | 1 | The version of the role's *interface*: it grows when what a host must bind changes. A host that does not know the version of a role does not use the manifest (§2.8.3) |
+| version | integer | — | The version of the role's *interface*: it grows when what a host must bind changes. A host that does not know the version of a role does not use the manifest (§2.8.3) |
 | kind | string | — | `"surface"`, `"hooks"` or `"post"` |
 | interface | object | — | The contract that every variant keeps (below) |
 | variants | list | [] | The ways of drawing the role, one for each pair of `backend` and `language` the game has (below) |
@@ -1854,6 +1857,7 @@ A manifest is JSON:
 |---|---|---|
 | uniforms | object | Name to `{ type, meaning }`: the values the host will set. `type` is `float`, `vec2`, `vec3`, `vec4`, `mat4` or `int` |
 | samplers | object | Name to `{ meaning }`: the pictures the host will bind |
+| attributes | string[] | The vertex attributes the shader reads (`"position"`, `"normal"`, `"uv"`), which the host supplies |
 | hooks | object | For a `"hooks"` manifest, name to `{ meaning }`: the points the variants fill (`"vertex.displace"`, `"fragment.albedo"`, and so on) |
 
 A host binds by these names and by nothing else, so that a variant in any language reads the same

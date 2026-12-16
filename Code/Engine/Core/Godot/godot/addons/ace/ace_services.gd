@@ -98,7 +98,17 @@ func speech_update(runtime, instance: Dictionary) -> void:
 
 		DisplayServer.tts_stop()
 
-		if text != "" and data.get("mute") != true:
+		if object.get("recording") != null:
+			object["recording"].stop()
+
+		## A line with a recording is said from it; the machine's voice says
+		## the line only if no recording can be played.
+		var recorded = false
+
+		if text != "" and data.get("mute") != true and data.get("sources") is Array:
+			recorded = _recite(runtime, object, data)
+
+		if text != "" and data.get("mute") != true and not recorded:
 			var wanted = DisplayServer.tts_get_voices_for_language(str(data.get("lang", "en")))
 
 			if wanted.size() > 0:
@@ -115,6 +125,42 @@ func speech_update(runtime, instance: Dictionary) -> void:
 
 	runtime.set_state(instance["record"], {
 		"supported": DisplayServer.tts_get_voices().size() > 0,
-		"speaking": DisplayServer.tts_is_speaking(),
+		"speaking": DisplayServer.tts_is_speaking() or (object.get("recording") != null and object["recording"].playing),
 		"voices": DisplayServer.tts_get_voices().size()
 	})
+
+
+## Plays the first of the recordings that can be played. A location that has
+## failed once is not tried again.
+func _recite(runtime, object: Dictionary, data: Dictionary) -> bool:
+	var failed: Dictionary = object.get("failed", {})
+
+	object["failed"] = failed
+
+	for source in data["sources"]:
+		if not (source is String) or failed.has(source):
+			continue
+
+		var stream = runtime.load_asset(source)
+
+		if not (stream is AudioStream):
+			failed[source] = true
+			continue
+
+		if object.get("recording") == null:
+			var player = AudioStreamPlayer.new()
+
+			player.name = "voice"
+			runtime.add_child(player)
+			object["recording"] = player
+
+		var voice: AudioStreamPlayer = object["recording"]
+
+		voice.stream = stream
+		voice.volume_db = linear_to_db(maxf(0.0001, float(data.get("volume", 1.0))))
+		voice.pitch_scale = maxf(0.01, float(data.get("rate", 1.0)))
+		voice.play()
+
+		return true
+
+	return false
