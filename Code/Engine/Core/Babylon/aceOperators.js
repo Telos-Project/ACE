@@ -1217,10 +1217,14 @@
 			if(BABYLON.Effect.ShadersStore.aceGradePixelShader == null)
 				BABYLON.Effect.ShadersStore.aceGradePixelShader = GRADE_FRAGMENT;
 
+			let gradeName = ace.shaders.use("ace.grade", { fragment: "aceGrade" }, true).fragment;
+
 			grade = new BABYLON.PostProcess(
-				"aceGrade", "aceGrade",
+				"aceGrade", gradeName,
 				["g1", "g2", "shadowTint", "highlightTint", "texel"], null, 1.0, camera
 			);
+
+			ace.shaders.guard(grade, "ace.grade", true);
 
 			grade.onApply = effect => {
 
@@ -1487,6 +1491,247 @@
 					watcher(streams.map[location]);
 
 				return () => { streams.watchers[location] = (streams.watchers[location] || []).filter(candidate => candidate !== watcher); };
+			}
+		};
+	}
+
+	/*
+
+		Shaders that the game brings (ACE Liberty 2.8). Each surface or post shader of the engine has a role (`ace.terrain`),
+		and a game may have, in `Assets/Shaders/`, a manifest of the role with a variant of it for this graphics interface;
+		the variant is then what draws, and the shader that is in this file is what draws when there is none, or it does not
+		compile. The folder is read, with a request that waits, when the first shader is asked for (before the cover can
+		have gone, and so before anything is shown) and a role is chosen once. `ace.shaders.use(role, names, post)` is given
+		the names that the engine's own shader is under in Babylon's store (`{ vertex: "aceTerrain", fragment: "aceTerrain" }`,
+		or `{ fragment: "aceGrade" }` for a post) and gives back the names that the material is to be made with, and
+		`ace.shaders.guard` makes the material go back to the engine's own if the hardware's compiler refuses the variant.
+
+	*/
+	if(ace.shaders == null) {
+
+		const BACKENDS = [["webgl", "glsl"]];
+		const KNOWN = 1;
+		const manifests = { };
+		const reports = { };
+		const stages = { vertex: "VertexShader", fragment: "FragmentShader" };
+		let loaded = false;
+
+		const read = location => {
+
+			if(typeof XMLHttpRequest === "undefined")
+				return null;
+
+			try {
+
+				let request = new XMLHttpRequest();
+
+				request.open("GET", location, false);
+				request.send(null);
+
+				return request.status === 200 || (request.status === 0 && request.responseText) ? request.responseText : null;
+
+			} catch(error) {
+
+				return null;
+			}
+		};
+
+		const readJSON = location => {
+
+			let text = read(location);
+
+			try { return text != null ? JSON.parse(text) : null; } catch(error) { return null; }
+		};
+
+		const shaders = ace.shaders = {
+
+			folder: "Assets/Shaders/",
+			backends: BACKENDS,
+			reports,
+
+			/* the manifests, read the first time that they are wanted */
+			load: () => {
+
+				if(loaded)
+					return;
+
+				loaded = true;
+
+				let folder = shaders.folder;
+
+				if(typeof folder !== "string" || folder === "")
+					return;
+
+				let index = readJSON(folder + "index.json");
+
+				if(index == null || !Array.isArray(index.shaders))
+					return;
+
+				index.shaders.forEach(file => {
+
+					let manifest = typeof file === "string" ? readJSON(folder + file) : null;
+
+					if(manifest != null && typeof manifest.role === "string") {
+
+						manifest.__folder = folder + (file.lastIndexOf("/") >= 0 ? file.slice(0, file.lastIndexOf("/") + 1) : "");
+						manifests[manifest.role] = manifest;
+					}
+				});
+			},
+
+			use: (role, names, post) => {
+
+				if(reports[role] != null)
+					return reports[role].names;
+
+				let store = BABYLON.Effect.ShadersStore;
+				let own = { vertex: names.vertex, fragment: names.fragment };
+				let report = reports[role] = { role, level: "builtin", names: own, own, post: post === true };
+				let wanted = post === true ? ["fragment"] : ["vertex", "fragment"];
+				let fault = null;
+				let manifest;
+
+				shaders.load();
+				manifest = manifests[role];
+
+				if(manifest == null)
+					return own;
+
+				if(manifest.version !== KNOWN) {
+
+					report.error = "the interface version " + manifest.version + " of " + role + " is not known";
+					return own;
+				}
+
+				for(const [backend, language] of shaders.backends) {
+
+					for(const variant of Array.isArray(manifest.variants) ? manifest.variants : []) {
+
+						if(variant == null || variant.backend !== backend || variant.language !== language)
+							continue;
+
+						let sources = { };
+						let missing = null;
+
+						wanted.forEach(stage => {
+
+							if(typeof variant[stage] !== "string") { missing = missing || stage + " is not named"; return; }
+
+							let text = read(manifest.__folder + variant[stage]);
+
+							if(text == null) missing = missing || manifest.__folder + variant[stage] + " was not found";
+							else sources[stage] = text;
+						});
+
+						if(missing != null) {
+
+							fault = fault || missing;
+							continue;
+						}
+
+						let given = { };
+
+						wanted.forEach(stage => {
+
+							let name = names[stage] + "~" + role;
+
+							store[name + (post === true ? "PixelShader" : stages[stage])] = sources[stage];
+							given[stage] = name;
+						});
+
+						if(post !== true && given.vertex == null)
+							given.vertex = names.vertex;
+
+						report.names = given;
+						report.level = "variant";
+						report.backend = backend;
+						report.language = language;
+						report.file = manifest.__folder + variant[wanted[wanted.length - 1]];
+
+						if(fault != null)
+							report.error = fault;
+
+						return given;
+					}
+				}
+
+				if(fault != null)
+					report.error = fault;
+
+				return own;
+			},
+
+			/* What a component says of its shader, in its state. */
+			state: role => {
+
+				let report = reports[role];
+
+				if(report == null)
+					return null;
+
+				let result = { role, level: report.level };
+
+				["backend", "language", "file", "error"].forEach(key => { if(report[key] != null) result[key] = report[key]; });
+
+				return result;
+			},
+
+			/*
+				Back to the engine's own shader when the variant's does not compile. The engine says so for any effect that
+				fails (a material that was cloned has no `onError` of its own, and an effect is shared by the materials that
+				name the same shader), so it is that which is listened to, and every material made with the variant is moved.
+			*/
+			guard: (material, role, post) => {
+
+				let report = reports[role];
+
+				if(report == null || report.level !== "variant" || material == null || report.watching === true)
+					return;
+
+				let scene = typeof material.getScene === "function" ? material.getScene() : null;
+				let engine = typeof material.getEngine === "function" ? material.getEngine() : (scene != null ? scene.getEngine() : null);
+
+				if(engine == null || engine.onEffectErrorObservable == null)
+					return;
+
+				report.watching = true;
+
+				engine.onEffectErrorObservable.add(failure => {
+
+					if(report.level !== "variant" || failure == null || failure.effect == null)
+						return;
+
+					let name = failure.effect.name;
+					let mine = typeof name === "string" ? name === report.names.fragment : name != null && name.fragment === report.names.fragment && (post === true || name.vertex === report.names.vertex);
+
+					if(!mine)
+						return;
+
+					let swap = report.own;
+					let given = report.names;
+
+					report.level = "builtin";
+					report.error = String(failure.errors).replace(/\s+/g, " ").slice(0, 300);
+					report.names = swap;
+
+					const same = path => path != null && (typeof path === "string" ? path === given.fragment : path.fragment === given.fragment && path.vertex === given.vertex);
+
+					if(post === true) {
+
+						try { material.updateEffect(null, null, null, null, null, null, undefined, swap.fragment); } catch(error) { }
+
+						return;
+					}
+
+					scene.materials.forEach(candidate => {
+
+						if(same(candidate._shaderPath)) {
+
+							candidate._shaderPath = post === true ? swap.fragment : { vertex: swap.vertex, fragment: swap.fragment };
+							candidate.markAsDirty(BABYLON.Material.AllDirtyFlag);
+						}
+					});
+				});
 			}
 		};
 	}

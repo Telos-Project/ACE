@@ -25,7 +25,7 @@ func is_object(value) -> bool:
 
 
 func path_key(path: Array) -> String:
-	return JSON.stringify(path)
+	return "/".join(path)
 
 
 func parse_path(path) -> Array:
@@ -147,7 +147,14 @@ func _inherit(parent: Dictionary, own) -> Dictionary:
 ## the document for scripts to read. A package with no component anywhere
 ## beneath it is not part of the scene, and is marked so that no node is built
 ## for it.
+## Packages that stand for a location, once they have arrived, and the
+## locations a walk found named.
+var externals: Dictionary = {}
+var named: Dictionary = {}
+
+
 func collect(doc) -> Dictionary:
+	named = {}
 	var components = []
 	var entities = []
 	var errors = []
@@ -174,10 +181,11 @@ func _walk(pkg, path: Array, inherited: Dictionary, reserved: bool,
 		components: Array, entities: Array, errors: Array) -> void:
 
 	if pkg is String:
-		errors.append({
-			"path": path,
-			"message": "unresolved package reference: " + pkg
-		})
+		named[pkg] = true
+
+		if externals.get(pkg) is Dictionary:
+			_walk(externals[pkg], path, inherited, reserved, components, entities, errors)
+
 		return
 
 	if not (pkg is Dictionary):
@@ -264,6 +272,12 @@ func _first_id(id) -> Variant:
 ## Identity is the declared id where present, else the element path, so that
 ## renaming a component does not destroy and rebuild it.
 func identity(record: Dictionary) -> String:
-	if record.get("id") != null:
-		return "#" + str(record["id"])
-	return record["key"]
+	var held = record.get("ident")
+
+	if held != null:
+		return held
+
+	held = ("#" + str(record["id"])) if record.get("id") != null else record["key"]
+	record["ident"] = held
+
+	return held

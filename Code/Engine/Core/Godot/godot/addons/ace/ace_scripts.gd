@@ -56,24 +56,23 @@ func run(_runtime, record: Dictionary, document: Dictionary) -> Dictionary:
 			if element.get("source") != null else "script has no content"}
 
 	var id: String = record["key"]
-	var state = JSON.stringify(document)
-	var path = JSON.stringify(record["path"])
 
 	_runs[id] = int(_runs.get(id, 0)) + 1
 
 	match language:
 		"gdscript", "gd":
-			return _gdscript(id, code, state, path)
+			## given the document itself, as a structure (`input: "object"`,
+			## ACE Liberty 2.4.5), and not a copy of it made as text
+			return _gdscript(id, code, document, ".".join(record["path"]))
 		"js", "javascript":
-			return _js(id, code, state, path)
+			return _js(id, code, JSON.stringify(document), JSON.stringify(record["path"]))
 
 	return {"error": "unsupported script language: " + language}
 
 
 ## A GDScript agnostic script is the body of a function taking `state` and
 ## `path`, exactly as the JavaScript one is. It is wrapped and compiled once.
-func _gdscript(id: String, code: String, state: String,
-		path: String) -> Dictionary:
+func _gdscript(id: String, code: String, state, path: String) -> Dictionary:
 
 	if not _compiled.has(id) or _compiled[id]["source"] != code:
 		var source = ""
@@ -95,7 +94,7 @@ func _gdscript(id: String, code: String, state: String,
 
 			source = (
 				"extends RefCounted\n"
-				+ "func run(state: String, path: String):\n"
+				+ "func run(state, path):\n"
 				+ body
 				+ "\treturn null\n"
 			)
@@ -116,8 +115,8 @@ func _gdscript(id: String, code: String, state: String,
 	if output == null:
 		return {"output": null, "runs": _runs[id]}
 
-	if output is Dictionary or output is Array:
-		output = JSON.stringify(output)
+	if output is Dictionary:
+		return {"output": output, "runs": _runs[id]}
 
 	return {"output": str(output), "runs": _runs[id]}
 

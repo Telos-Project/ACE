@@ -38,6 +38,19 @@
 	const BABYLON = root.BABYLON;
 	const H = ace.adapter.helpers;
 
+	/* What a component that draws with a shader of the game's (ACE Liberty 2.8) says of it: in `state.shader`, when it is first known and when it changes. */
+	const reportShader = (context, instance, object, role) => {
+
+		let shader = ace.shaders.state(role);
+
+		if(shader == null || (object.shaderLevel === shader.level && object.shaderError === shader.error))
+			return;
+
+		object.shaderLevel = shader.level;
+		object.shaderError = shader.error;
+		ace.setState(context, instance.record, { shader });
+	};
+
 	const isObject = value =>
 		value != null && typeof value === "object" && !Array.isArray(value);
 
@@ -437,7 +450,7 @@
 		let material = new BABYLON.ShaderMaterial(
 			instance.path.join(".") + ".material",
 			scene,
-			{ vertex: "aceTerrain", fragment: "aceTerrain" },
+			ace.shaders.use("ace.terrain", { vertex: "aceTerrain", fragment: "aceTerrain" }),
 			{
 				attributes: ["position", "normal"],
 				uniforms: [
@@ -452,6 +465,7 @@
 			}
 		);
 
+		ace.shaders.guard(material, "ace.terrain");
 		material.backFaceCulling = false;
 		material.needAlphaBlending = () => material.blended === true;
 		material.forceDepthWrite = true;      // translucent, it is still a solid surface: the ground behind it does not show through the ground in front
@@ -751,6 +765,8 @@
 			if(!object.ready)
 				return;
 
+
+			reportShader(context, instance, object, "ace.terrain");
 			let scene = context.meta.scene;
 			let camera = scene.activeCamera;
 
@@ -4167,7 +4183,7 @@
 
 			let material = new BABYLON.ShaderMaterial(
 				name + ".material", scene,
-				{ vertex: "aceWater", fragment: "aceWater" },
+				ace.shaders.use("ace.water", { vertex: "aceWater", fragment: "aceWater" }),
 				{
 					attributes: ["position"],
 					uniforms: [
@@ -4179,6 +4195,7 @@
 				}
 			);
 
+			ace.shaders.guard(material, "ace.water");
 			material.backFaceCulling = false;
 			material.disableDepthWrite = true;
 			material.needAlphaBlending = () => true;
@@ -4375,6 +4392,7 @@
 
 		onUpdate: (context, instance) => {
 
+			reportShader(context, instance, instance.object, "ace.water");
 			let object = instance.object;
 			let scene = context.meta.scene;
 			let camera = scene.activeCamera;
@@ -4713,7 +4731,7 @@
 
 			let material = new BABYLON.ShaderMaterial(
 				name + ".material", scene,
-				{ vertex: "acePuff", fragment: "acePuff" },
+				ace.shaders.use("ace.puff", { vertex: "acePuff", fragment: "acePuff" }),
 				{
 					attributes: ["position", "world0", "world1", "world2", "world3"],
 					uniforms: [
@@ -4724,6 +4742,7 @@
 				}
 			);
 
+			ace.shaders.guard(material, "ace.puff");
 			material.backFaceCulling = false;
 			material.disableDepthWrite = true;
 			material.needAlphaBlending = () => true;
@@ -4755,6 +4774,7 @@
 
 		onUpdate: (context, instance) => {
 
+			reportShader(context, instance, instance.object, "ace.puff");
 			let object = instance.object;
 			let scene = context.meta.scene;
 			let camera = scene.activeCamera;
@@ -4940,6 +4960,7 @@
 			?detail=0.6    pulls the ranges of terrain and scatter in to 60% (a headset does this by itself, to half)
 			?xrscale=0.8   the fraction of a headset's own resolution to draw at (0.7 by itself, on a Quest)
 			?post=0        no final image pass
+			?shaders=off  none of the game's own shaders (Assets/Shaders): the engine's are used
 			?physics=off   no character collision
 	*/
 
@@ -4985,6 +5006,11 @@
 		/* `?strict=1`: scripts that take the document as a structure are held to not changing it (§2.4.5); for finding the fault, and slow */
 		if(params.get("strict") === "1")
 			ace.strict = true;
+
+		/* where the game's shaders are (ACE Liberty 2.8): beside the page, in `Assets/Shaders/`, unless `boot.shaders` says another place or `false`; `?shaders=off` for none */
+		if(boot.shaders === false || typeof boot.shaders === "string" || params.get("shaders") === "off")
+			ace.shaders.folder = params.get("shaders") === "off" || boot.shaders === false ? false :
+				(boot.shaders.endsWith("/") ? boot.shaders : boot.shaders + "/");
 
 		/* the lighter picture, made by changing what is about to be run */
 		if(params.get("post") === "0" && isObject(data.post))

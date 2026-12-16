@@ -306,13 +306,14 @@
 
 			let material = new BABYLON.ShaderMaterial(
 				instance.path.join(".") + ".material", scene,
-				{ vertex: "aceStarfield", fragment: "aceStarfield" },
+				ace.shaders.use("ace.starfield", { vertex: "aceStarfield", fragment: "aceStarfield" }),
 				{
 					attributes: ["position"],
 					uniforms: ["worldViewProjection", "seed", "density", "band", "bandAxis"]
 				}
 			);
 
+			ace.shaders.guard(material, "ace.starfield");
 			material.backFaceCulling = false;
 			material.disableDepthWrite = true;
 			material.setFloat("seed", data.seed != null ? data.seed : 1);
@@ -441,10 +442,11 @@
 			H.own(mesh, instance.entityKey);
 
 			let material = new BABYLON.ShaderMaterial(
-				name + ".material", scene, { vertex: "aceStar", fragment: "aceStar" },
+				name + ".material", scene, ace.shaders.use("ace.star", { vertex: "aceStar", fragment: "aceStar" }),
 				{ attributes: ["position"], uniforms: ["world", "viewProjection", "camPos", "starColor", "time", "seed", "power"] }
 			);
 
+			ace.shaders.guard(material, "ace.star");
 			material.backFaceCulling = true;
 			material.setVector3("starColor", new BABYLON.Vector3(colour[0], colour[1], colour[2]));
 			material.setFloat("seed", data.seed != null ? data.seed % 100 : 0);
@@ -461,10 +463,11 @@
 			glow.alphaIndex = 20;
 
 			let glowMaterial = new BABYLON.ShaderMaterial(
-				name + ".glowMaterial", scene, { vertex: "aceGlow", fragment: "aceGlow" },
+				name + ".glowMaterial", scene, ace.shaders.use("ace.glow", { vertex: "aceGlow", fragment: "aceGlow" }),
 				{ attributes: ["position", "uv"], uniforms: ["world", "viewProjection", "starColor", "strength"] }
 			);
 
+			ace.shaders.guard(glowMaterial, "ace.glow");
 			glowMaterial.backFaceCulling = false;
 			glowMaterial.disableDepthWrite = true;
 			glowMaterial.alphaMode = BABYLON.Engine.ALPHA_ADD;
@@ -1102,12 +1105,20 @@
 				return texture;
 			};
 
+			const ROLES = { aceSurface: "ace.surface", aceOcean: "ace.ocean", aceAtmosphere: "ace.atmosphere", aceClouds: "ace.planetclouds", aceGas: "ace.gas", aceRings: "ace.rings" };
+
 			const shader = (key, fragment, vertex, attributes, uniforms, samplers) => {
 
+				let role = ROLES[fragment];
+				let names = role != null ? ace.shaders.use(role, { vertex: vertex, fragment: fragment }) : { vertex: vertex, fragment: fragment };
+
 				let material = new BABYLON.ShaderMaterial(
-					name + "." + key, scene, { vertex: vertex, fragment: fragment },
+					name + "." + key, scene, names,
 					{ attributes, uniforms: ["world", "viewProjection"].concat(uniforms), samplers: samplers || [] }
 				);
+
+				if(role != null)
+					ace.shaders.guard(material, role);
 
 				object.owned.push(material);
 

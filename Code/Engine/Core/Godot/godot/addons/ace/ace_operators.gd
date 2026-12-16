@@ -15,6 +15,18 @@ func table() -> Dictionary:
 		"camera": {"order": 0},
 		"light": {"order": 0},
 		"mesh": {"order": 0},
+		"terrain": {"order": 5},
+		"scatter": {"order": 6},
+		"water": {"order": 7},
+		"clouds": {"order": 8},
+		"particles": {"order": 9},
+		"http": {"order": 0},
+		"command": {"order": 0},
+		"socket": {"order": 0},
+		"storage": {"order": 0},
+		"speech": {"order": 0},
+		"obstacle": {"order": 50},
+		"character": {"order": 60},
 		"text": {"order": 0},
 		"collider": {"order": 10},
 		"body": {"order": 20},
@@ -107,7 +119,23 @@ func create(runtime, type: String, instance: Dictionary) -> Variant:
 		"light": return _light(runtime, instance)
 		"texture": return _texture(runtime, instance)
 		"material": return _material(runtime, instance)
-		"mesh": return _mesh(runtime, instance)
+		"mesh":
+			var made = _mesh(runtime, instance)
+			if made is Dictionary and made.get("node") != null and made.get("shape") != "heightmap":
+				runtime.solids.mesh_solid(runtime, instance, made["node"])
+			return made
+		"obstacle": return runtime.solids.obstacle(runtime, instance)
+		"character": return runtime.solids.character(runtime, instance)
+		"terrain": return runtime.terrain.create(runtime, instance)
+		"scatter": return runtime.scatter.create(runtime, instance)
+		"water": return runtime.water.create(runtime, instance)
+		"clouds": return runtime.clouds.create(runtime, instance)
+		"particles": return runtime.particles.create(runtime, instance)
+		"http": return runtime.network.http(runtime, instance)
+		"command": return runtime.network.command(runtime, instance)
+		"socket": return runtime.network.socket(runtime, instance)
+		"storage": return runtime.services.storage(runtime, instance)
+		"speech": return runtime.services.speech(runtime, instance)
 		"text": return _text(runtime, instance)
 		"collider": return _collider(runtime, instance)
 		"body": return _body(runtime, instance)
@@ -120,9 +148,36 @@ func create(runtime, type: String, instance: Dictionary) -> Variant:
 	return null
 
 
+## The fog of a world, which a patch to it may change. (Its ambient light is
+## set once: Godot lights a surface with it where the browser does not.)
+func atmosphere(env: Environment, data: Dictionary) -> void:
+	if data.get("fog") is Dictionary:
+		var haze = data["fog"]
+
+		env.fog_enabled = true
+		env.fog_light_color = colour(haze.get("colour", haze.get("color")), Color(1, 1, 1))
+		env.fog_sky_affect = 0.0
+
+		if haze.get("density") != null:
+			## Godot has no squared fall-off; the same density gives the same
+			## haze at the distance where it is thickest to the eye.
+			env.fog_mode = Environment.FOG_MODE_EXPONENTIAL
+			env.fog_density = float(haze["density"])
+		else:
+			env.fog_mode = Environment.FOG_MODE_DEPTH
+			env.fog_depth_begin = float(haze.get("near", 0.0))
+			env.fog_depth_end = float(haze.get("far", 1000.0))
+			env.fog_depth_curve = 1.0
+	else:
+		env.fog_enabled = false
+
+
 func _world(runtime, instance: Dictionary) -> Dictionary:
 	var data: Dictionary = instance["data"]
 	var env = Environment.new()
+
+	runtime.shaders.configure(data)
+	runtime.typography.configure(runtime, data)
 
 	var background = data.get("background")
 
@@ -149,10 +204,7 @@ func _world(runtime, instance: Dictionary) -> Dictionary:
 	env.ambient_light_energy = 1.0
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 
-	if data.get("fog") is Dictionary:
-		env.fog_enabled = true
-		env.fog_light_color = colour(data["fog"].get("colour",
-			data["fog"].get("color")), Color(1, 1, 1))
+	atmosphere(env, data)
 
 	var holder = WorldEnvironment.new()
 	holder.environment = env
@@ -211,7 +263,22 @@ func _world(runtime, instance: Dictionary) -> Dictionary:
 func bind_sky(runtime, instance: Dictionary, object: Dictionary) -> void:
 	var background = instance["data"].get("background")
 
-	if not (background is Dictionary) or object.get("sky_bound") == true:
+	if object.get("environment") != null:
+		var seen = str(instance["data"].get("fog"))
+
+		if object.get("atmosphere") != seen:
+			object["atmosphere"] = seen
+			atmosphere(object["environment"].environment, instance["data"])
+
+	if not (background is Dictionary):
+		return
+
+	## A patch that names another sky gives the world the other sky.
+	if object.get("sky_ref") != background.get("texture"):
+		object["sky_ref"] = background.get("texture")
+		object["sky_bound"] = false
+
+	if object.get("sky_bound") == true:
 		return
 
 	if object.get("environment") == null:
@@ -233,11 +300,20 @@ func bind_sky(runtime, instance: Dictionary, object: Dictionary) -> void:
 
 		return
 
-	var painted = PanoramaSkyMaterial.new()
-	painted.panorama = texture
-
 	var sky = Sky.new()
-	sky.sky_material = painted
+
+	if texture is Cubemap:
+		var code = Shader.new()
+		code.code = "shader_type sky;\nuniform samplerCube cube : source_color, filter_linear_mipmap;\nvoid sky() { COLOR = texture(cube, EYEDIR * vec3(1.0, 1.0, -1.0)).rgb; }"
+
+		var shaded = ShaderMaterial.new()
+		shaded.shader = code
+		shaded.set_shader_parameter("cube", texture)
+		sky.sky_material = shaded
+	else:
+		var painted = PanoramaSkyMaterial.new()
+		painted.panorama = texture
+		sky.sky_material = painted
 
 	var env = object["environment"].environment
 
@@ -245,6 +321,63 @@ func bind_sky(runtime, instance: Dictionary, object: Dictionary) -> void:
 	env.sky = sky
 
 	object["sky_bound"] = true
+
+
+## The grade over the finished picture (`world.post.finish.grade`, §2.3.21),
+## drawn with the game's `ace.grade` shader as one rectangle over the view and
+## under the interface.
+func bind_grade(runtime, instance: Dictionary, object: Dictionary) -> void:
+	var post = instance["data"].get("post")
+	var finish = post.get("finish") if post is Dictionary else null
+	var g = finish.get("grade") if finish is Dictionary else null
+
+	if not (g is Dictionary):
+		if object.get("grade_layer") != null:
+			object["grade_layer"].queue_free()
+			object["grade_layer"] = null
+
+		return
+
+	if object.get("grade_layer") == null:
+		if object.get("grade_tried") == true:
+			return
+
+		object["grade_tried"] = true
+
+		var held = runtime.shaders.role(runtime, "ace.grade")
+
+		if held["shader"] == null:
+			return
+
+		var layer = CanvasLayer.new()
+		layer.layer = -1
+
+		var cover = ColorRect.new()
+		cover.set_anchors_preset(Control.PRESET_FULL_RECT)
+		cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+		var material = ShaderMaterial.new()
+		material.shader = held["shader"]
+		cover.material = material
+
+		layer.add_child(cover)
+		runtime.add_child(layer)
+
+		object["grade_layer"] = layer
+		object["grade_material"] = material
+
+	var shader: ShaderMaterial = object["grade_material"]
+	var shadows = g.get("shadows") if g.get("shadows") is Array else [0.93, 1, 1.05]
+	var highlights = g.get("highlights") if g.get("highlights") is Array else [1.05, 1, 0.94]
+	var size = runtime.get_viewport().get_visible_rect().size
+
+	shader.set_shader_parameter("g1", Vector3(float(g.get("exposure", 1.1)),
+		float(g.get("saturation", 1.1)), float(g.get("contrast", 1.05))))
+	shader.set_shader_parameter("g2", Vector3(float(g.get("vignette", 0.2)),
+		float(Time.get_ticks_msec() % 1000) / 1000.0, float(g.get("sharpen", 0.35))))
+	shader.set_shader_parameter("shadowTint", Vector3(float(shadows[0]), float(shadows[1]), float(shadows[2])))
+	shader.set_shader_parameter("highlightTint", Vector3(float(highlights[0]), float(highlights[1]), float(highlights[2])))
+	shader.set_shader_parameter("texel", Vector2(1.0 / size.x, 1.0 / size.y))
 
 
 func _camera(runtime, instance: Dictionary) -> Dictionary:
@@ -339,6 +472,15 @@ func _texture(runtime, instance: Dictionary) -> Dictionary:
 
 	var sources = runtime.sources_of(element)
 
+	## A cube: the location is the front of six file names, which `faces` finish.
+	if data.get("cube") == true and data.get("faces") is Array:
+		var cube = _cube(runtime, sources, data["faces"])
+
+		runtime.set_state(instance["record"], {"loaded": cube != null}
+			if cube != null else {"loaded": false, "error": "all sources failed"})
+
+		return {"texture": cube}
+
 	for source in sources:
 		var found = runtime.load_asset(source)
 
@@ -355,6 +497,43 @@ func _texture(runtime, instance: Dictionary) -> Dictionary:
 	})
 
 	return {"texture": null}
+
+
+## Six pictures made one. A document gives its faces as +X, +Y, +Z, -X, -Y, -Z
+## and Godot wants +X, -X, +Y, -Y, +Z, -Z.
+func _cube(runtime, sources: Array, faces: Array) -> Cubemap:
+	for source in sources:
+		var pictures = []
+
+		for face in faces:
+			var image = runtime.load_image(source + str(face))
+
+			if image == null:
+				break
+
+			pictures.append(image)
+
+		if pictures.size() != 6:
+			continue
+
+		var size = pictures[0].get_width()
+		var ordered = []
+
+		for index in [0, 3, 1, 4, 2, 5]:
+			var one: Image = pictures[index]
+
+			if one.get_width() != size or one.get_height() != size:
+				one.resize(size, size)
+
+			one.convert(Image.FORMAT_RGB8)
+			ordered.append(one)
+
+		var cube = Cubemap.new()
+
+		if cube.create_from_images(ordered) == OK:
+			return cube
+
+	return null
 
 
 func _material(runtime, instance: Dictionary) -> Dictionary:
@@ -414,6 +593,9 @@ func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 			elif value is String:
 				texture = runtime.load_asset(value)
 
+				if texture is VideoStream:
+					texture = runtime.film_texture(texture)
+
 			if texture == null:
 				continue
 
@@ -439,6 +621,39 @@ func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 		made.uv1_scale = Vector3(float(region[2]), float(region[3]), 1.0)
 
 	runtime.set_state(instance["record"], {"loaded": loaded})
+
+	var found = runtime.sibling(instance["entityKey"], "mesh")
+
+	if found != null:
+		_layer(made, data, int(found["data"].get("order", 0)), found["record"]["element"].get("source") != null)
+
+
+## A translucent surface has a layer (§2.3.4): a higher one is drawn over a
+## lower, and one of 10 or more is an overlay, seen through walls.
+##
+## The browser draws a picture with its own transparency in an overlay so
+## that it covers what is behind it very nearly wholly (a panel that is four
+## fifths opaque as a picture is a dark one on the screen), which is had here by
+## drawing it twice.
+func _layer(made: StandardMaterial3D, data: Dictionary, order: int, model: bool) -> void:
+	if order == 0:
+		return
+
+	made.render_priority = clampi(order, -128, 126)
+
+	if order >= 10 and not model:
+		made.no_depth_test = true
+
+		if made.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
+			made.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+
+		if data.get("alpha") == "texture" and str(data.get("blend", "opaque")) == "blend":
+			var again: StandardMaterial3D = made.duplicate()
+
+			again.next_pass = null
+			made.next_pass = again
+		else:
+			made.next_pass = null
 
 
 func _mesh(runtime, instance: Dictionary) -> Dictionary:
@@ -568,6 +783,8 @@ func _mesh(runtime, instance: Dictionary) -> Dictionary:
 			ring.inner_radius = maxf(0.01, (size.x - size.y) / 2.0)
 			ring.outer_radius = size.x / 2.0
 			made_mesh = ring
+		"lathe":
+			made_mesh = _lathe(data)
 		_:
 			runtime.report("mesh", "create", "unknown shape: " + str(shape))
 			runtime.set_state(instance["record"], {
@@ -620,6 +837,79 @@ func _mesh(runtime, instance: Dictionary) -> Dictionary:
 	runtime.set_state(instance["record"], {"loaded": true})
 
 	return object
+
+
+## A surface of revolution, made as the browser adapter makes it, so the same
+## seed gives the same edge (§2.3.4).
+func _lathe(data: Dictionary) -> Mesh:
+	var profile = []
+
+	for point in data.get("profile", []):
+		if point is Array and point.size() >= 2:
+			profile.append(point)
+
+	if profile.size() < 2:
+		return null
+
+	var segments = maxi(3, int(data.get("segments", 32)))
+	var rim = data.get("rim") if data.get("rim") is Dictionary else {}
+	var amount = float(rim.get("amount", 0.0))
+	var tile = float(data.get("tile", 16))
+	var drop = float(data.get("drop", 13))
+	var seed = (int(rim.get("seed", 0)) & 0xFFFFFFFF) + 1
+	var waves = []
+
+	for pair in [[2, 0.5], [3, 0.35], [5, 0.15]]:
+		seed = (seed + 0x6D2B79F5) & 0xFFFFFFFF
+
+		var t = seed
+
+		t = ((t ^ (t >> 15)) * (t | 1)) & 0xFFFFFFFF
+		t = (t ^ ((t + (((t ^ (t >> 7)) * (t | 61)) & 0xFFFFFFFF)) & 0xFFFFFFFF)) & 0xFFFFFFFF
+
+		var unit = float((t ^ (t >> 14)) & 0xFFFFFFFF) / 4294967296.0
+
+		waves.append([pair[0], pair[1], unit * TAU])
+
+	var positions = PackedVector3Array()
+	var uvs = PackedVector2Array()
+	var indices = PackedInt32Array()
+
+	for point in profile:
+		for step in segments:
+			var angle = float(step) / segments * TAU
+			var wobble = 0.0
+
+			for wave in waves:
+				wobble += wave[1] * sin(wave[0] * angle + wave[2])
+
+			var reach = float(point[0]) * (1.0 + amount * wobble)
+			var x = cos(angle) * reach
+			var z = sin(angle) * reach
+			var y = float(point[1])
+
+			positions.append(Vector3(x, y, z))
+			uvs.append(Vector2(x / tile + y / drop, z / tile + y / (drop * 1.15)))
+
+	for ring in profile.size() - 1:
+		for step in segments:
+			var a = ring * segments + step
+			var b = ring * segments + (step + 1) % segments
+			var c = (ring + 1) * segments + step
+			var d = (ring + 1) * segments + (step + 1) % segments
+
+			indices.append_array([a, c, b, b, c, d])
+
+	var tool = SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	for index in indices:
+		tool.set_uv(uvs[index])
+		tool.add_vertex(positions[index])
+
+	tool.generate_normals()
+
+	return tool.commit()
 
 
 func _manual(content) -> Mesh:
@@ -794,6 +1084,8 @@ func bind_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 
 	object["bound"] = made
 
+	_layer(made, found["data"], int(instance["data"].get("order", 0)), instance["record"]["element"].get("source") != null)
+
 	_paint(node, made)
 
 
@@ -806,36 +1098,7 @@ func _paint(node, made) -> void:
 
 
 func _text(runtime, instance: Dictionary) -> Dictionary:
-	var data: Dictionary = instance["data"]
-	var element: Dictionary = instance["record"]["element"]
-
-	var label = Label3D.new()
-
-	label.name = "text"
-	label.text = str(element.get("content", ""))
-	label.font_size = 64
-	label.pixel_size = float(data.get("size", 1.0)) / 64.0
-	label.modulate = colour(data.get("color"), Color(1, 1, 1, 1))
-	label.billboard = (BaseMaterial3D.BILLBOARD_ENABLED
-		if data.get("billboard") not in [null, "none"]
-		else BaseMaterial3D.BILLBOARD_DISABLED)
-
-	match str(data.get("align", "left")):
-		"center": label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		"right": label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		_: label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-
-	if data.get("width") != null:
-		label.width = float(data["width"]) / label.pixel_size
-		label.autowrap_mode = TextServer.AUTOWRAP_WORD
-
-	label.no_depth_test = true
-
-	runtime.node_for(instance["entity"]).add_child(label)
-
-	runtime.set_state(instance["record"], {"loaded": true})
-
-	return {"label": label}
+	return runtime.typography.create(runtime, instance)
 
 
 func _collider(runtime, instance: Dictionary) -> Dictionary:
@@ -958,8 +1221,11 @@ func _audio(runtime, instance: Dictionary) -> Dictionary:
 
 	runtime.node_for(instance["entity"]).add_child(player)
 
-	if data.get("loop") == true and stream is AudioStream:
-		if "loop" in stream:
+	if data.get("loop") == true:
+		if stream is AudioStreamWAV:
+			stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+			stream.loop_end = stream.data.size() / (4 if stream.stereo else 2) if stream.format == AudioStreamWAV.FORMAT_16_BITS else stream.data.size()
+		elif "loop" in stream:
 			stream.loop = true
 
 	if data.get("autoplay") == true:
@@ -1034,6 +1300,28 @@ func destroy(_runtime, type: String, instance: Dictionary) -> void:
 
 	if not (object is Dictionary):
 		return
+
+	if type == "obstacle" or type == "character":
+		_runtime.solids.destroy(_runtime, instance)
+
+	if type == "http" or type == "command" or type == "socket":
+		_runtime.network.destroy(_runtime, type, instance)
+
+	if type == "particles":
+		_runtime.particles.destroy(_runtime, instance)
+
+	if type == "clouds":
+		_runtime.clouds.destroy(_runtime, instance)
+
+	if type == "water":
+		_runtime.water.destroy(_runtime, instance)
+
+	if type == "scatter":
+		_runtime.scatter.destroy(_runtime, instance)
+
+	if type == "terrain":
+		_runtime.terrain.destroy(_runtime, instance)
+		_runtime.terrains.erase(instance["entityKey"])
 
 	for key in ["environment", "camera", "light", "node", "label", "shape",
 			"player"]:

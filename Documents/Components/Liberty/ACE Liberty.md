@@ -214,7 +214,7 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | substeps | integer | 1 | Physics solver substeps per step |
 | requires | string[] | [] | Required capabilities: "physics", "xr-vr", "xr-ar", "audio", "hands" |
 | physics | string | — | "character" asks for the collision support that `character` components (§2.3.26) need. A document names a capability, never an engine. Where it cannot be supplied, `character.state.available` is false, and the document should move itself as it would without it |
-| boot | object | — | How the game presents itself while it starts: `{ title, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `fonts` are loaded before the world is made, so that text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts (and, when the world is made, for up to `warm` seconds more, 6 if it is not given, while the shaders of everything that can be drawn are built: otherwise each is built, with everything stopping for as long as it takes, the first time its surface is seen); when `start` (a string) is given, the cover does not go when the world is made: it shows a button with that text, and goes when it is clicked (a page that has not been clicked or pressed cannot play sound, and a world that began without a click would be silent), with `done` (default none) shown in place of `ready` over the button; the status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number, rounded down, such as `42%`) until the world is seen to be ready, then `ready` for good (it does not go back); when absent, the game just starts |
+| boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is where the game's shaders are (§2.8.1): a location of a folder, or `false` for none; by default `Assets/Shaders/`. `fonts` are loaded before the world is made, so that text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts (and, when the world is made, for up to `warm` seconds more, 6 if it is not given, while the shaders of everything that can be drawn are built: otherwise each is built, with everything stopping for as long as it takes, the first time its surface is seen); when `start` (a string) is given, the cover does not go when the world is made: it shows a button with that text, and goes when it is clicked (a page that has not been clicked or pressed cannot play sound, and a world that began without a click would be silent), with `done` (default none) shown in place of `ready` over the button; the status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number, rounded down, such as `42%`) until the world is seen to be ready, then `ready` for good (it does not go back); when absent, the game just starts |
 | origin | reference[] | — | An entity, named as a path, that the view is measured from. Where the world is far larger than the numbers a display can hold, every entity at the top of the document is drawn at its position *minus* that entity's position, so that whatever is near the viewer is drawn precisely wherever it is. Positions in the document are unchanged, and are kept as full-precision numbers. Absent, nothing is moved |
 
 A document with gravity (the default) has a physics simulation; a document with `gravity: null` has none.
@@ -1766,3 +1766,189 @@ before they are needed, and parts to be sent away should be released some distan
 are not, so that a player who stops at the edge of a distance does not see a part brought in and
 sent away on every other frame; a script that does this keeps the distances as two, one to name
 at and a longer to release at.
+
+
+## 2.8 - Shaders
+
+Some of what a host draws is drawn by a program for the graphics hardware, a *shader*: the ground of
+a `terrain` (§2.3.18) painted from its splat map, the sea of a `water` (§2.3.24), the puffs of
+`clouds` (§2.3.25), the sway of a plant in the wind, and the like. A shader is written in a language
+that belongs to a graphics interface and not to ACE, so that one written for one interface cannot
+run on another. This section says how a game keeps the shaders it draws with *with the game*, in
+its assets, a version of each for every interface it is to run on, so that one document and one
+folder of assets are the whole game on every host; and what a host does when the shader it needs is
+not there.
+
+A document does not name a shader. The component says what is to be drawn (a terrain, a sea), and
+the *role* of the shader is the host's to know. The roles that ACE defines are:
+
+| Role | Drawn by | Kind |
+|---|---|---|
+| `ace.terrain` | `terrain` | surface |
+| `ace.water` | `water` | surface |
+| `ace.puff` | `clouds` | surface |
+| `ace.sway` | `scatter` with `sway`: the bend of a plant in the wind | hooks |
+| `ace.skin` | `scatter` with `skin`: ground paint on what stands on it | hooks |
+| `ace.dither` | a `mesh` with `dither: true` (§2.3.4): faded by discarding pixels | hooks |
+| `ace.mix` | a `material` with `maps.mix`: one picture into another by height | hooks |
+| `ace.grade` | `world.post.finish.grade` (§2.3.21): the grade of the whole picture | post |
+| `ace.starfield`, `ace.star`, `ace.glow`, `ace.surface`, `ace.ocean`, `ace.atmosphere`, `ace.planetclouds`, `ace.gas`, `ace.rings` | `starfield`, `star` and `planet` | surface |
+
+The kinds are:
+
+- A **surface** shader draws a surface whole: a vertex stage and a fragment stage, with lighting and
+  fog and all.
+- A **hooks** shader changes what a surface that the host's own material draws would do, at named
+  points (a vertex is moved, an albedo is replaced), and so is a few lines at each.
+- A **post** shader is run over the finished picture.
+
+### 2.8.1 - Where They Are
+
+A game that brings shaders keeps them in a folder of its assets, `Assets/Shaders/` (relative to the
+page, as every location is). In it is a file `index.json`, which lists the *manifests*, one for each
+role the game brings:
+
+    { "shaders": [ "terrain.shader.json", "water.shader.json" ] }
+
+A host reads the index, and each manifest it lists, before the world is shown; this is part of what
+the loading cover of `boot` waits for (§2.1.2). `boot.shaders` (§2.3.1) names another folder, or
+`false` for none. A game with no `index.json` brings no shaders, and a host draws everything with
+the shaders it has of its own (§2.8.3): the folder is only ever an addition.
+
+### 2.8.2 - A Manifest
+
+A manifest is JSON:
+
+    {
+        "role": "ace.terrain",
+        "version": 1,
+        "kind": "surface",
+        "interface": {
+            "uniforms": { "camPos": { "type": "vec3", "meaning": "the camera's place in the world, metres" } },
+            "samplers": { "splat": { "meaning": "the paint of the ground: rock, sand, snow and dirt in r, g, b and a" } },
+            "hooks": { }
+        },
+        "variants": [
+            { "backend": "webgl", "language": "glsl", "vertex": "terrain.webgl.vert", "fragment": "terrain.webgl.frag",
+              "source": "terrain.glsl" },
+            { "backend": "godot", "language": "gdshader", "shader": "terrain.godot.gdshader", "source": "terrain.glsl",
+              "binary": { "format": "godot-baked", "file": "terrain.godot.bin", "of": "sha256:..." } }
+        ],
+        "fallback": { "builtin": true }
+    }
+
+**data**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| role | string | — | The role the manifest is for (above) |
+| version | integer | 1 | The version of the role's *interface*: it grows when what a host must bind changes. A host that does not know the version of a role does not use the manifest (§2.8.3) |
+| kind | string | — | `"surface"`, `"hooks"` or `"post"` |
+| interface | object | — | The contract that every variant keeps (below) |
+| variants | list | [] | The ways of drawing the role, one for each pair of `backend` and `language` the game has (below) |
+| fallback | object | `{ "builtin": true }` | What is done when no variant can be used (below) |
+
+**interface**
+
+| Field | Type | Meaning |
+|---|---|---|
+| uniforms | object | Name to `{ type, meaning }`: the values the host will set. `type` is `float`, `vec2`, `vec3`, `vec4`, `mat4` or `int` |
+| samplers | object | Name to `{ meaning }`: the pictures the host will bind |
+| hooks | object | For a `"hooks"` manifest, name to `{ meaning }`: the points the variants fill (`"vertex.displace"`, `"fragment.albedo"`, and so on) |
+
+A host binds by these names and by nothing else, so that a variant in any language reads the same
+values. A variant shall not need a uniform or a sampler that the interface does not name; it may
+leave one unused.
+
+**variants**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| backend | string | — | The graphics interface the variant is for (below) |
+| language | string | — | The language of the files: `"glsl"`, `"wgsl"` or `"gdshader"`, or another that a host declares |
+| vertex, fragment | string | — | The files of a `"surface"` or a `"post"` (a post has `fragment` only), as locations relative to the manifest |
+| shader | string | — | The file of a language whose shaders are one file (`"gdshader"`), in place of `vertex` and `fragment` |
+| hooks | string | — | The file of a `"hooks"` shader (below) |
+| source | string | — | The file the variant was *made from*, where one was: a tool may make the variants of a role from a single shader written in a language of its own. A host ignores it; it is for authors, so that a variant that was made can be made again. A variant that a person wrote has none |
+| binary | object | — | A shader already built for the hardware: `{ format, file, of }`. `of` is `"sha256:"` and the hash, in hex, of the file the variant names |
+
+A `backend` identifies a graphics interface by a name. The names ACE gives are `"webgl"` (WebGL 2,
+and WebGL 1 where a host offers it), `"webgpu"` and `"godot"` (the spatial and canvas shading
+language of Godot 4); a host may declare others. A host that cannot run custom shaders at all has no
+backend, and reads no variant.
+
+A `hooks` file has sections that each begin with a line `//@hook <name>`, or `#hook <name>` where
+`//` is not a comment. The name is one in `interface.hooks`, or `uniforms` (declarations that are
+put before everything, as the language needs). What is between one such line and the next is the
+body of that hook.
+
+A binary is a cache and never the only copy: a host uses it only if it knows `format` and `of` is
+the hash of the source file it has, and otherwise, or if the binary will not load, uses the source.
+
+When two variants fit a host, the first in the list is the one used, so that a variant a person
+wrote is put before one that was made.
+
+**fallback**
+
+| Field | Type | Meaning |
+|---|---|---|
+| builtin | boolean | Draw with the host's own shader for the role. This is the default |
+| material | object | Draw with an ordinary material of the host, with this data (§2.3.5), in place of the shader: a flat colour or a baked picture |
+| none | boolean | Do not draw what needs the shader |
+
+A host that has a shader of its own for the role always uses it (`builtin`), whatever `fallback`
+says; `material` and `none` are for a host that has none (§2.8.3, step 4).
+
+### 2.8.3 - Choosing, and Doing Without
+
+A host has a list, in order of preference, of the pairs of `backend` and `language` it can use. For
+each role it needs, it goes down that list and takes:
+
+1. The first variant of the manifest, in the manifest's order, for the first pair it prefers that
+   the manifest has. If that variant's binary is usable, the binary.
+2. If that did not load (the file is missing, or the hardware's compiler refused it, with the error
+   kept), the next variant that fits, and so on.
+3. When no variant fits or none loads, the manifest's `fallback`.
+4. When there is no manifest for the role, or its `version` is not one the host knows, or it cannot
+   be read, the host's own shader (`builtin`), which a host shall have for every role it draws, as
+   its last resort. A host that cannot draw a role at all (one without custom shaders) uses the
+   `fallback` of the manifest, and with no manifest does without the shader as the component's own
+   description allows (a terrain is drawn in a flat colour, a sea as a plane).
+
+A host may read the folder only when a role is first needed, so long as the choice is made before
+anything that uses it is shown. A host need not support every kind; one that does not use a role of
+a kind takes step 4 for it.
+
+The choice is made once, when the shader is first needed, and is not made again unless the
+component is made again. A document runs the same whichever is chosen; only how it looks differs.
+
+The component that draws with a shader reports the choice in its state, as `shader`:
+
+**state**
+
+| Field | Type | Meaning |
+|---|---|---|
+| shader | object | `{ role, level, backend, language, file, error }` |
+
+and `shader` has these:
+
+| Field | Type | Meaning |
+|---|---|---|
+| role | string | The role |
+| level | string | `"variant"` (a variant of the manifest was used), `"binary"` (a binary of one was), `"fallback"` or `"builtin"` |
+| backend, language | string | Of the variant used, when `level` is `"variant"` or `"binary"` |
+| file | string | The file that was used, when there was one |
+| error | string | The first reason for a variant not being used (the compiler's words, or that the file was not found), when one was passed over. Absent when all went well |
+
+### 2.8.4 - Limits
+
+A shader changes how a thing looks and never what it is: it shall not change positions that the
+document's physics or queries use, and a host does not read anything back from one.
+
+A shader runs on the hardware of whoever plays, and one that takes too long may stop a frame. A host
+that finds that one does (a compile that does not end, a frame that does not) shall give it up for
+the next choice and say so in `error`.
+
+A manifest that is wrong in any way (not JSON, a role the host does not know, a variant that names
+no files) is passed over and is an `error` of the component that needed it, never a failure of the
+document.

@@ -23,6 +23,8 @@
 		                     that will run them through a bridge
 		--force              overwrite an output directory that is not empty
 		--timeout <ms>       per asset, default 30000
+		--root <dir>         read the game's own files from here instead of copying them
+		                     (the default with --no-assets: beside the document)
 
 */
 
@@ -54,6 +56,7 @@ const parse = (argv) => {
 
 		if(arg === "--no-assets") options.assets = false;
 		else if(arg === "--keep-js") options.translate = false;
+		else if(arg === "--root") options.root = argv[++index];
 		else if(arg === "--force") options.force = true;
 		else if(arg === "--name") options.name = argv[++index];
 		else if(arg === "--timeout") options.timeout = Number(argv[++index]);
@@ -268,6 +271,110 @@ const gather = async (document, into, options, log) => {
 	return { manifest, report };
 };
 
+/*
+
+	Godot plays one kind of video, Ogg Theora, and not the formats a page plays.
+	So each video the document names is made into an `.ogv` of its own, in the
+	project, and the manifest points the document's location at it: the document
+	and the game's files are not changed. The encoder is the one that comes with
+	the `ffmpeg-static` package, or an `ffmpeg` that is on the path.
+
+*/
+const VIDEO = /\.(mp4|m4v|mov|webm|mkv|avi|ogg)$/i;
+
+const encoder = () => {
+
+	const { spawnSync } = require("child_process");
+
+	let candidates = [];
+
+	try { candidates.push(require("ffmpeg-static")); } catch(error) { }
+
+	candidates.push("ffmpeg");
+
+	for(const each of candidates) {
+
+		if(each == null)
+			continue;
+
+		let run = spawnSync(each, ["-hide_banner", "-encoders"], { encoding: "utf8" });
+
+		if(run.status === 0 && /libtheora/.test(run.stdout))
+			return each;
+	}
+
+	return null;
+};
+
+const convertVideos = (document, into, manifest, options, log) => {
+
+	const { spawnSync } = require("child_process");
+
+	let sources = [...new Set(sourcesIn(document))].filter(entry => VIDEO.test(entry.split("?")[0]) && !/^stream:/.test(entry));
+	let converted = [];
+
+	if(sources.length === 0)
+		return converted;
+
+	let tool = encoder();
+	let root = path.resolve(options.root != null ? options.root : path.dirname(options.document));
+
+	for(const source of sources) {
+
+		let from = null;
+
+		if(manifest[source] != null && !/\.ogv$/.test(manifest[source]))
+			from = path.join(into, path.basename(manifest[source]));
+		else if(!/^https?:/.test(source))
+			from = path.join(root, source);
+
+		if(from == null || !fs.existsSync(from)) {
+
+			converted.push({ source, ok: false, why: "the file is not here to be converted" });
+
+			continue;
+		}
+
+		if(tool == null) {
+
+			converted.push({ source, ok: false, why: "no encoder with Theora in it (npm install ffmpeg-static)" });
+
+			continue;
+		}
+
+		let name = path.basename(source).replace(/\.[A-Za-z0-9]+$/, "") .replace(/[^A-Za-z0-9._-]/g, "_") + ".ogv";
+		let target = path.join(into, name);
+
+		/* one that was made from this file already is kept */
+		if(fs.existsSync(target) && fs.statSync(target).mtimeMs > fs.statSync(from).mtimeMs) {
+
+			manifest[source] = "res://assets/" + name;
+			converted.push({ source, ok: true, name, bytes: fs.statSync(target).size });
+			log("  video           " + source + " -> assets/" + name + " (as it was)");
+
+			continue;
+		}
+
+		let run = spawnSync(tool, [
+			"-y", "-hide_banner", "-loglevel", "error", "-i", from,
+			"-c:v", "libtheora", "-q:v", "5", "-an", target
+		], { encoding: "utf8" });
+
+		if(run.status !== 0 || !fs.existsSync(target)) {
+
+			converted.push({ source, ok: false, why: (run.stderr || "the encoder failed").trim().split("\n").pop() });
+
+			continue;
+		}
+
+		manifest[source] = "res://assets/" + name;
+		converted.push({ source, ok: true, name, bytes: fs.statSync(target).size });
+		log("  video           " + source + " -> assets/" + name);
+	}
+
+	return converted;
+};
+
 // -------------------------------------------------------------------- files
 
 
@@ -417,9 +524,52 @@ The document will report these at runtime as a source that failed.
 	come across is named, and a bridge will still run it.
 
 */
-const translateScripts = (node, report, path_) => {
+/*
+
+	Helper scripts (`helper: true`, ACE Liberty 2.4.6) are not run: their code
+	goes before that of every other script of the same language, in the order of
+	the helpers, as one body. The translation is made of that whole body, so a
+	helper's functions and constants are in scope in the script that follows,
+	and each script is a scope of its own.
+
+*/
+const helpersOf = (document) => {
+
+	let found = [];
+
+	const walk = (node, key) => {
+
+		if(node == null || typeof node !== "object")
+			return;
+
+		if(Array.isArray(node))
+			return node.forEach((entry, index) => walk(entry, String(index)));
+
+		let tags = node.properties?.tags;
+		let data = node.properties?.data;
+
+		if(Array.isArray(tags) && tags[0] === "script" && tags.includes(TAG) &&
+			data?.helper === true && data.enabled !== false &&
+			typeof node.content === "string" &&
+			["js", "javascript"].includes(String(data.language ?? "js").toLowerCase()))
+			found.push({ key, order: data.order ?? 0, code: node.content });
+
+		Object.keys(node).forEach(child => walk(node[child], child));
+	};
+
+	walk(document, "");
+
+	found.sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+	return found.map(entry => entry.code);
+};
+
+const translateScripts = (node, report, path_, helpers) => {
 
 	path_ = path_ != null ? path_ : [];
+
+	if(helpers == null)
+		helpers = helpersOf(node);
 
 	if(node == null || typeof node !== "object")
 		return;
@@ -427,7 +577,7 @@ const translateScripts = (node, report, path_) => {
 	if(Array.isArray(node)) {
 
 		node.forEach((entry, index) =>
-			translateScripts(entry, report, path_.concat([String(index)])));
+			translateScripts(entry, report, path_.concat([String(index)]), helpers));
 
 		return;
 	}
@@ -442,26 +592,40 @@ const translateScripts = (node, report, path_) => {
 				? node.properties.data.language : "js"
 		).toLowerCase();
 
-		if(language === "js" || language === "javascript") {
+		if(node.properties?.data?.helper === true) {
+
+			/* never run; what it holds is in the scripts that follow it */
+			node.properties.data.enabled = false;
+			report.push({ where: path_.join("."), ok: true, helper: true });
+
+		} else if(language === "js" || language === "javascript") {
+
+			var whole;
 
 			try {
 
-				node.content = translate(node.content);
+				whole = helpers.join("\n") + "\n" + node.content;
+
+				node.content = translate(whole);
 				node.properties.data.language = "gdscript";
 
 				report.push({ where: path_.join("."), ok: true });
 
 			} catch(error) {
 
+				let at = error.node != null && typeof error.node.start === "number" && typeof whole === "string" ?
+					"\n        line " + (whole.slice(0, (error.node.start - 30)).split("\n").length) + ": " +
+					whole.slice(whole.lastIndexOf("\n", (error.node.start - 30) - 1) + 1, (error.node.start - 30) + 90).split("\n")[0].trim().slice(0, 140) : "";
+
 				report.push({
-					where: path_.join("."), ok: false, why: error.message
+					where: path_.join("."), ok: false, why: error.message + at
 				});
 			}
 		}
 	}
 
 	Object.keys(node).forEach(key =>
-		translateScripts(node[key], report, path_.concat([key])));
+		translateScripts(node[key], report, path_.concat([key]), helpers));
 };
 
 const scriptCounts = (node, counts) => {
@@ -572,6 +736,11 @@ const build = async (options, log) => {
 		document, path.join(options.output, "assets"), options, log
 	);
 
+	let videos = convertVideos(document, path.join(options.output, "assets"), manifest, options, log);
+
+	videos.filter(entry => !entry.ok).forEach(entry =>
+		log("  video not converted: " + entry.source + " (" + entry.why + ")"));
+
 	let missing = report.filter(entry => !entry.ok);
 	let fetched = report.filter(entry => entry.ok);
 
@@ -608,6 +777,15 @@ const build = async (options, log) => {
 	);
 
 	fs.writeFileSync(path.join(options.output, "main.tscn"), SCENE);
+
+	/* the game's own files are read from where they are, which is beside the document unless it is said that they are elsewhere */
+	if(!options.assets || options.root != null) {
+
+		fs.writeFileSync(
+			path.join(options.output, "ace_settings.json"),
+			JSON.stringify({ root: path.resolve(options.root != null ? options.root : path.dirname(options.document)).replace(/\\/g, "/") })
+		);
+	}
 
 	fs.writeFileSync(
 		path.join(options.output, "README.md"),

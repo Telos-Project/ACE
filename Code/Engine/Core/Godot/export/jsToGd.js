@@ -44,7 +44,59 @@ const method = (name) => "_fn_" + name;
 const MATH = {
 	min: "min", max: "max", abs: "abs", floor: "floor", ceil: "ceil",
 	round: "round", sqrt: "sqrt", sin: "sin", cos: "cos", tan: "tan",
-	atan2: "atan2", pow: "pow", sign: "sign", log: "log", exp: "exp"
+	atan2: "atan2", pow: "pow", sign: "sign", log: "log", exp: "exp",
+	acos: "acos", asin: "asin", atan: "atan", trunc: "trunc", sinh: "sinh", cosh: "cosh", tanh: "tanh"
+};
+
+/* the names that a script of the browser reaches for and that have no meaning here: they read as nothing */
+const ABSENT = new Set(["document", "window", "navigator", "location", "localStorage", "performance"]);
+
+/* a value that is certainly a number, whatever the document holds: arithmetic and the Math library make numbers */
+const isNum = (node) => {
+
+	switch(node.type) {
+
+		case "Literal": return typeof node.value === "number";
+		case "UnaryExpression": return node.operator === "-" || node.operator === "+" || (node.operator === "~");
+		case "UpdateExpression": return true;
+		case "BinaryExpression":
+
+			if(["-", "*", "/", "%", "&", "|", "^", "<<", ">>", ">>>"].includes(node.operator)) return true;
+			if(node.operator === "+") return isNum(node.left) && isNum(node.right);
+
+			return false;
+
+		case "MemberExpression": return !node.computed && node.property.name === "length";
+		case "CallExpression":
+
+			if(node.callee.type === "MemberExpression" && node.callee.object.type === "Identifier" && node.callee.object.name === "Math" &&
+				node.callee.property.name !== "random" || (node.callee.type === "MemberExpression" && node.callee.property.name === "random"))
+				return true;
+
+			return node.callee.type === "Identifier" && ["parseInt", "parseFloat", "Number"].includes(node.callee.name);
+
+		case "ConditionalExpression": return isNum(node.consequent) && isNum(node.alternate);
+	}
+
+	return false;
+};
+
+/* one count for the whole script, so that a name made for a callback is not made again inside the function that holds it */
+let tempCount = 0;
+
+/* a value that is read twice without being read twice: it is only names and fields and arithmetic, which has no effect to repeat */
+const pure = (node) => {
+
+	switch(node.type) {
+
+		case "Identifier": case "Literal": return true;
+		case "MemberExpression": return pure(node.object) && (!node.computed || pure(node.property));
+		case "UnaryExpression": return node.operator !== "delete" && pure(node.argument);
+		case "BinaryExpression": case "LogicalExpression": return pure(node.left) && pure(node.right);
+		case "ConditionalExpression": return pure(node.test) && pure(node.consequent) && pure(node.alternate);
+	}
+
+	return false;
 };
 
 class Unsupported extends Error {
@@ -57,6 +109,367 @@ class Unsupported extends Error {
 	}
 }
 
+/*
+
+	Names. A script is read once before it is translated, to say what each name
+	in it is: which declaration it comes from (by the rules of JavaScript's
+	scopes), whether that is a function or a value, and whether a function
+	written inside another needs it. Every declaration is given a name of its
+	own in the whole script, so that a name used again in another block, or
+	inside a function, or one that hides a function of the same name, is not
+	confused with the first.
+
+	What a named function (a method, here) uses from the function around it
+	cannot be a local, so it is held on the object. What is only used by a
+	callback written in place, which GDScript captures by value, stays a local
+	unless the callback changes it.
+
+*/
+const analyse = (program) => {
+
+	let used = new Map();
+
+	const unique = (name) => {
+
+		let count = (used.get(name) || 0) + 1;
+
+		used.set(name, count);
+
+		return count === 1 ? name : name + "_" + count;
+	};
+
+	class Scope {
+
+		constructor(parent, fn) {
+
+			this.parent = parent;
+			this.fn = fn;
+			this.names = new Map();
+		}
+
+		find(name) {
+
+			for(let scope = this; scope != null; scope = scope.parent) {
+
+				if(scope.names.has(name))
+					return scope.names.get(name);
+			}
+
+			return null;
+		}
+	}
+
+	const declare = (scope, id, isFn) => {
+
+		if(scope.names.has(id.name)) {
+
+			id.__b = scope.names.get(id.name);
+
+			return id.__b;
+		}
+
+		let binding = { name: id.name, gd: unique(id.name), fn: scope.fn, isFn: isFn === true, member: false };
+
+		scope.names.set(id.name, binding);
+		id.__b = binding;
+
+		return binding;
+	};
+
+	const patternNames = (pattern, found) => {
+
+		if(pattern == null)
+			return found;
+
+		switch(pattern.type) {
+
+			case "Identifier": found.push(pattern); break;
+			case "ArrayPattern": pattern.elements.forEach(entry => patternNames(entry, found)); break;
+			case "ObjectPattern": pattern.properties.forEach(entry => patternNames(entry.type === "RestElement" ? entry.argument : entry.value, found)); break;
+			case "AssignmentPattern": patternNames(pattern.left, found); break;
+			case "RestElement": patternNames(pattern.argument, found); break;
+		}
+
+		return found;
+	};
+
+	const isInlineCallback = (node, parent) =>
+		parent != null && parent.type === "CallExpression" && parent.arguments.length === 1 && parent.arguments[0] === node &&
+		parent.callee.type === "MemberExpression" && !parent.callee.computed && parent.callee.property.name === "forEach";
+
+	const isMethodInit = (node, parent) =>
+		parent != null && parent.type === "VariableDeclarator" && parent.init === node && parent.id.type === "Identifier";
+
+	/* the declarations a block holds directly, which are there before the statements run */
+	const hoist = (statements, scope, functionScope) => {
+
+		const visit = (node, top) => {
+
+			if(node == null)
+				return;
+
+			if(node.type === "VariableDeclaration") {
+
+				node.declarations.forEach(entry => {
+
+					patternNames(entry.id, []).forEach(id => {
+
+						if(node.kind === "var" && !top)
+							declare(functionScope, id, false);
+						else if(top)
+							declare(scope, id, entry.init != null && entry.id.type === "Identifier" &&
+								(entry.init.type === "ArrowFunctionExpression" || entry.init.type === "FunctionExpression"));
+					});
+				});
+
+				return;
+			}
+
+			if(node.type === "FunctionDeclaration" && top) {
+
+				declare(scope, node.id, true);
+
+				return;
+			}
+
+			/* var, in a nested block, belongs to the function */
+			if(["IfStatement", "ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement", "BlockStatement", "TryStatement", "SwitchStatement"].includes(node.type)) {
+
+				Object.keys(node).forEach(key => {
+
+					let value = node[key];
+
+					if(Array.isArray(value))
+						value.forEach(entry => entry != null && typeof entry.type === "string" && visit(entry, false));
+					else if(value != null && typeof value.type === "string" && key !== "test" && key !== "discriminant")
+						visit(value, false);
+				});
+			}
+		};
+
+		statements.forEach(statement => visit(statement, true));
+	};
+
+	/* who is the function that a place belongs to, for the purpose of what it can see: a callback written in place for forEach is part of the function around it */
+	const owner = (fn) => { while(fn != null && fn.inline) fn = fn.parent; return fn; };
+
+	const reference = (id, scope, assigned) => {
+
+		let binding = scope.find(id.name);
+
+		if(binding == null)
+			return;
+
+		id.__b = binding;
+
+		let here = owner(scope.fn);
+		let home = owner(binding.fn);
+
+		if(here === home)
+			return;
+
+		/* declared outside the function that uses it: the functions between decide whether it can stay a local */
+		for(let fn = here; fn != null && fn !== home; fn = owner(fn.parent)) {
+
+			if(fn.method) {
+
+				binding.member = true;
+
+				return;
+			}
+
+			if(assigned)
+				binding.member = true;
+		}
+	};
+
+	const walk = (node, scope, parent, assigned) => {
+
+		if(node == null || typeof node.type !== "string")
+			return;
+
+		switch(node.type) {
+
+			case "Identifier":
+
+				reference(node, scope, assigned === true);
+
+				return;
+
+			case "MemberExpression":
+
+				walk(node.object, scope, node, false);
+
+				if(node.computed)
+					walk(node.property, scope, node, false);
+
+				return;
+
+			case "Property":
+
+				if(node.computed)
+					walk(node.key, scope, node, false);
+
+				walk(node.value, scope, node, false);
+
+				return;
+
+			case "AssignmentExpression":
+
+				walk(node.left, scope, node, node.left.type === "Identifier");
+				walk(node.right, scope, node, false);
+
+				return;
+
+			case "UpdateExpression":
+
+				walk(node.argument, scope, node, node.argument.type === "Identifier");
+
+				return;
+
+			case "FunctionDeclaration":
+			case "FunctionExpression":
+			case "ArrowFunctionExpression": {
+
+				let inline = isInlineCallback(node, parent);
+				let method = node.type === "FunctionDeclaration" || isMethodInit(node, parent);
+				let fn = { inline, method, parent: owner(scope.fn), node };
+				let inner = new Scope(scope, fn);
+
+				if(inline)
+					fn.parent = scope.fn;
+
+				node.params.forEach(param => patternNames(param, []).forEach(id => declare(inner, id, false)));
+
+				/* defaults are read inside */
+				node.params.forEach(param => { if(param.type === "AssignmentPattern") walk(param.right, inner, node, false); });
+
+				if(node.body.type === "BlockStatement") {
+
+					hoist(node.body.body, inner, inner);
+					node.body.body.forEach(statement => walk(statement, inner, node.body, false));
+
+				} else
+					walk(node.body, inner, node, false);
+
+				return;
+			}
+
+			case "BlockStatement": {
+
+				let inner = new Scope(scope, scope.fn);
+
+				hoist(node.body, inner, functionScopeOf(scope));
+				node.body.forEach(statement => walk(statement, inner, node, false));
+
+				return;
+			}
+
+			case "ForStatement":
+			case "ForOfStatement":
+			case "ForInStatement": {
+
+				let inner = new Scope(scope, scope.fn);
+				let head = node.type === "ForStatement" ? node.init : node.left;
+
+				if(head != null && head.type === "VariableDeclaration")
+					head.declarations.forEach(entry => patternNames(entry.id, []).forEach(id => declare(inner, id, false)));
+
+				if(node.type === "ForStatement") {
+
+					walkDeclarationOrExpression(node.init, inner, node);
+					walk(node.test, inner, node, false);
+					walk(node.update, inner, node, false);
+
+				} else {
+
+					if(head != null && head.type !== "VariableDeclaration")
+						walk(head, inner, node, true);
+
+					walk(node.right, inner, node, false);
+				}
+
+				walk(node.body, inner, node, false);
+
+				return;
+			}
+
+			case "VariableDeclaration":
+
+				node.declarations.forEach(entry => {
+
+					patternNames(entry.id, []).forEach(id => {
+
+						if(id.__b == null)
+							declare(scope, id, false);
+					});
+
+					walk(entry.init, scope, entry, false);
+				});
+
+				return;
+
+			case "TryStatement":
+
+				walk(node.block, scope, node, false);
+
+				if(node.handler != null) {
+
+					let inner = new Scope(scope, scope.fn);
+
+					if(node.handler.param != null)
+						patternNames(node.handler.param, []).forEach(id => declare(inner, id, false));
+
+					walk(node.handler.body, inner, node, false);
+				}
+
+				walk(node.finalizer, scope, node, false);
+
+				return;
+		}
+
+		Object.keys(node).forEach(key => {
+
+			if(key === "type" || key === "start" || key === "end")
+				return;
+
+			let value = node[key];
+
+			if(Array.isArray(value))
+				value.forEach(entry => entry != null && typeof entry.type === "string" && walk(entry, scope, node, false));
+			else if(value != null && typeof value.type === "string")
+				walk(value, scope, node, false);
+		});
+	};
+
+	const walkDeclarationOrExpression = (node, scope, parent) => {
+
+		if(node == null)
+			return;
+
+		walk(node, scope, parent, false);
+	};
+
+	const functionScopeOf = (scope) => {
+
+		let found = scope;
+
+		while(found.parent != null && found.parent.fn === scope.fn)
+			found = found.parent;
+
+		return found;
+	};
+
+	let root = new Scope(null, { inline: false, method: false, parent: null, node: program });
+	let wrapper = program.body[0];
+
+	/* the script is the body of the function that was wrapped round it, and its own names are the function's */
+	let top = new Scope(root, { inline: false, method: false, parent: null, node: wrapper });
+
+	hoist(wrapper.body.body, top, top);
+	wrapper.body.body.forEach(statement => walk(statement, top, wrapper.body, false));
+};
+
 class Translator {
 
 	constructor() {
@@ -65,12 +478,27 @@ class Translator {
 		this.methods = [];
 		this.members = new Set();
 		this.depth = 1;
-		this.temps = 0;
+		this.pre = [];
+		this.statementNode = null;
+		this.callback = 0;
+		this.loops = [];
+	}
+
+	/* the name a declaration or a use has in the translation */
+	nm(id) {
+
+		return local(id.__b != null ? id.__b.gd : id.name);
 	}
 
 	// ------------------------------------------------------------- writing
 
 	write(text) {
+
+		/* what an expression needed done before it (a value made ahead, a callback written out) comes first */
+		let ahead = this.pre;
+
+		this.pre = [];
+		ahead.forEach(line => this.lines.push("\t".repeat(this.depth) + line));
 
 		this.lines.push("\t".repeat(this.depth) + text);
 	}
@@ -82,19 +510,19 @@ class Translator {
 
 	temp() {
 
-		this.temps++;
+		tempCount++;
 
-		return "_t" + this.temps;
+		return "_t" + tempCount;
 	}
 
 	/* One function, however it was written: declared, or an arrow given a name. */
-	define(name, node) {
+	define(id, node) {
+
+		let name = id.__b != null ? id.__b.gd : id.name;
+
 
 		if(node.async || node.generator)
 			throw new Unsupported(node, "an async or generator function is not translated");
-
-		if(node.params.some(entry => entry.type !== "Identifier"))
-			throw new Unsupported(node, "only plain parameters are taken");
 
 		let inner = new Translator();
 
@@ -103,16 +531,108 @@ class Translator {
 		inner.functions = this.functions;
 		inner.depth = 1;
 
+		let params = inner.parameters(node);
+
 		if(node.body.type === "BlockStatement")
 			inner.block(node.body.body);
-		else
+		else if(!inner.forEachLoop(node.body))
 			inner.write("return " + inner.expression(node.body));
 
 		this.methods.push({
 			name: method(name),
-			params: node.params.map(entry => local(entry.name)),
+			params,
 			lines: inner.lines,
 			methods: inner.methods
+		});
+	}
+
+	/*
+
+		Parameters. A call in JavaScript may give fewer than are named, so each
+		is nothing unless given, and a default is put in where nothing came. A
+		rest parameter takes what is left.
+
+	*/
+	parameters(node) {
+
+		let names = [];
+
+		node.params.forEach(entry => {
+
+			if(entry.type === "Identifier") {
+
+				if(entry.__b != null && entry.__b.member && !entry.__b.isFn) {
+
+					/* a function written inside this one uses it: it is held on the object */
+					names.push("_p" + local(entry.__b.gd) + " = null");
+					this.members.add(this.nm(entry));
+					this.write(this.nm(entry) + " = _p" + local(entry.__b.gd));
+
+				} else
+					names.push(this.nm(entry) + " = null");
+
+			} else if(entry.type === "RestElement" && entry.argument.type === "Identifier")
+				names.push("..." + this.nm(entry.argument));
+			else if(entry.type === "AssignmentPattern" && entry.left.type === "Identifier") {
+
+				names.push(this.nm(entry.left) + " = null");
+				this.write("if " + this.nm(entry.left) + " == null:");
+				this.depth++;
+				this.write(this.nm(entry.left) + " = " + this.expression(entry.right));
+				this.depth--;
+
+			} else
+				throw new Unsupported(entry, "only plain parameters are taken");
+		});
+
+		return names;
+	}
+
+	/* A name declared: at the top of the script it is the object's, so that a function can see it, and elsewhere it is the function's own. */
+	declare(id, value) {
+
+		let name = this.nm(id);
+
+		if(id.__b != null && id.__b.member) {
+
+			this.members.add(name);
+			this.write(name + " = " + value);
+
+			return;
+		}
+
+		this.write("var " + name + " = " + value);
+	}
+
+	/* `[a, b] = list` and `{ a, b } = thing`, of plain names. */
+	destructure(pattern, value) {
+
+		let held = this.temp();
+
+		this.write("var " + held + " = " + value);
+
+		if(pattern.type === "ArrayPattern") {
+
+			pattern.elements.forEach((entry, index) => {
+
+				if(entry == null)
+					return;
+
+				if(entry.type !== "Identifier")
+					throw new Unsupported(entry, "only plain names may be declared");
+
+				this.declare(entry, "_js_get(" + held + ", " + index + ")");
+			});
+
+			return;
+		}
+
+		pattern.properties.forEach(entry => {
+
+			if(entry.type !== "Property" || entry.computed || entry.value.type !== "Identifier")
+				throw new Unsupported(entry, "only plain names may be declared");
+
+			this.declare(entry.value, "_js_get(" + held + ", " + JSON.stringify(entry.key.name) + ")");
 		});
 	}
 
@@ -138,6 +658,13 @@ class Translator {
 
 				node.declarations.forEach(entry => {
 
+					if(entry.id.type === "ArrayPattern" || entry.id.type === "ObjectPattern") {
+
+						this.destructure(entry.id, entry.init != null ? this.expression(entry.init) : "null");
+
+						return;
+					}
+
 					if(entry.id.type !== "Identifier")
 						throw new Unsupported(entry, "only plain names may be declared");
 
@@ -153,33 +680,13 @@ class Translator {
 						(entry.init.type === "ArrowFunctionExpression" ||
 							entry.init.type === "FunctionExpression")) {
 
-						this.define(entry.id.name, entry.init);
+						this.define(entry.id, entry.init);
 
 						return;
 					}
 
-					let name = local(entry.id.name);
-
-					/*
-
-						Declared at the top of the script rather than where it
-						stands, so that a nested function can see it: JavaScript
-						closes over the scope it was written in, and a GDScript
-						method can only see the object it belongs to.
-
-					*/
-					if(this.depth === 1 && this.top) {
-
-						this.members.add(name);
-
-						this.write(name + " = " + (entry.init
-							? this.expression(entry.init) : "null"));
-
-						return;
-					}
-
-					this.write("var " + name + " = " + (entry.init
-						? this.expression(entry.init) : "null"));
+					/* what a function written inside another uses is held on the object, and the rest are the function's own */
+					this.declare(entry.id, entry.init ? this.expression(entry.init) : "null");
 				});
 
 				return;
@@ -192,11 +699,21 @@ class Translator {
 				if(this.forEachLoop(node.expression))
 					return;
 
+				this.statementNode = node.expression;
+
 				this.write(this.expression(node.expression));
 
 				return;
 
 			case "ReturnStatement":
+
+				/* in a callback that became a loop, to return is to go on to the next */
+				if(this.callback > 0) {
+
+					this.write("continue");
+
+					return;
+				}
 
 				this.write("return " + (node.argument
 					? this.expression(node.argument) : "null"));
@@ -228,12 +745,26 @@ class Translator {
 				if(node.left.type !== "VariableDeclaration")
 					throw new Unsupported(node, "a for of loop must declare its name");
 
-				let name = local(node.left.declarations[0].id.name);
+				let target = node.left.declarations[0].id;
+				let name = target.type === "Identifier" ? this.nm(target) : this.temp();
+				let kept = target.type === "Identifier" && target.__b != null && target.__b.member ? this.temp() : null;
 
-				this.write("for " + name + " in " + this.expression(node.right) + ":");
+				this.write("for " + (kept || name) + " in " + this.expression(node.right) + ":");
 				this.depth++;
+				this.loops.push([]);
+
+				if(kept != null) {
+
+					this.members.add(name);
+					this.write(name + " = " + kept);
+				}
+
+				if(target.type !== "Identifier")
+					this.destructure(target, name);
+
 				this.block(node.body.type === "BlockStatement"
 					? node.body.body : [node.body]);
+				this.loops.pop();
 				this.depth--;
 
 				return;
@@ -253,12 +784,30 @@ class Translator {
 
 				this.depth++;
 
+				/* `continue` goes on to the step, which a while does not know: it is written out before it */
+				let step = [];
+
+				if(node.update != null) {
+
+					let held = this.lines, depth = this.depth;
+
+					this.lines = [];
+					this.depth = 0;
+					this.statementNode = node.update;
+					this.write(this.expression(node.update));
+					step = this.lines.map(line => line.trim());
+					this.lines = held;
+					this.depth = depth;
+				}
+
+				this.loops.push(step);
+
 				this.block(node.body.type === "BlockStatement"
 					? node.body.body : [node.body]);
 
-				if(node.update != null)
-					this.write(this.expression(node.update));
+				this.loops.pop();
 
+				step.forEach(line => this.write(line));
 				this.depth--;
 
 				return;
@@ -268,8 +817,10 @@ class Translator {
 
 				this.write("while " + this.truthy(node.test) + ":");
 				this.depth++;
+				this.loops.push([]);
 				this.block(node.body.type === "BlockStatement"
 					? node.body.body : [node.body]);
+				this.loops.pop();
 				this.depth--;
 
 				return;
@@ -282,6 +833,7 @@ class Translator {
 
 			case "ContinueStatement":
 
+				(this.loops.length > 0 ? this.loops[this.loops.length - 1] : []).forEach(line => this.write(line));
 				this.write("continue");
 
 				return;
@@ -294,11 +846,21 @@ class Translator {
 
 			case "FunctionDeclaration":
 
-				this.define(node.id.name, node);
+				this.define(node.id, node);
 
 				return;
 
 			case "EmptyStatement":
+
+				return;
+
+			case "TryStatement":
+
+				/* nothing here fails by throwing: what is tried is done, and what is to be done in any case after it */
+				this.block(node.block.body);
+
+				if(node.finalizer != null)
+					this.block(node.finalizer.body);
 
 				return;
 		}
@@ -337,13 +899,13 @@ class Translator {
 
 		let over = this.expression(callee.object);
 		let name = fn.params.length > 0
-			? local(fn.params[0].name) : this.temp();
+			? this.nm(fn.params[0]) : this.temp();
 
 		if(fn.params.length > 1) {
 
 			/* An index is asked for, so the loop counts and reads. */
 			let held = this.temp();
-			let index = local(fn.params[1].name);
+			let index = this.nm(fn.params[1]);
 
 			this.write("var " + held + " = " + over);
 			this.write("for " + index + " in range(_js_len(" + held + ")):");
@@ -356,9 +918,14 @@ class Translator {
 			this.depth++;
 		}
 
+		this.callback++;
+		this.loops.push([]);
+
 		this.block(fn.body.type === "BlockStatement"
 			? fn.body.body : [{ type: "ExpressionStatement", expression: fn.body }]);
 
+		this.loops.pop();
+		this.callback--;
 		this.depth--;
 
 		return true;
@@ -376,6 +943,12 @@ class Translator {
 
 			return this.expression(node);
 		}
+
+		if(node.type === "LogicalExpression" && node.operator === "&&")
+			return "(" + this.truthy(node.left) + " and " + this.truthy(node.right) + ")";
+
+		if(node.type === "LogicalExpression" && node.operator === "||")
+			return "(" + this.truthy(node.left) + " or " + this.truthy(node.right) + ")";
 
 		if(node.type === "LogicalExpression" && node.operator !== "??")
 			return "_js_truthy(" + this.expression(node) + ")";
@@ -395,6 +968,9 @@ class Translator {
 				if(node.value === null) return "null";
 				if(typeof node.value === "string") return JSON.stringify(node.value);
 				if(typeof node.value === "boolean") return node.value ? "true" : "false";
+				if(node.regex != null)
+					return "_js_re(" + JSON.stringify(node.regex.pattern) + ", " + JSON.stringify(node.regex.flags) + ")";
+
 				if(typeof node.value === "number") {
 
 					return Number.isInteger(node.value)
@@ -405,20 +981,50 @@ class Translator {
 
 			case "Identifier":
 
-				if(this.functions != null && this.functions.has(node.name))
-					return "Callable(self, \"" + method(node.name) + "\")";
+				if(node.__b != null && node.__b.isFn)
+					return "Callable(self, \"" + method(node.__b.gd) + "\")";
 
 				if(node.name === "undefined") return "null";
-				if(node.name === "state") return "state";
-				if(node.name === "path") return "path";
+				if(node.__b == null && node.name === "state") return "_state";
+				if(node.__b == null && node.name === "path") return "_path";
+				if(node.__b == null && ABSENT.has(node.name)) return "null";
 				if(node.name === "NaN") return "NAN";
 				if(node.name === "Infinity") return "INF";
 
-				return local(node.name);
+				if(node.__b != null && node.__b.member)
+					this.members.add(this.nm(node));
+
+				return this.nm(node);
 
 			case "ThisExpression":
 
 				throw new Unsupported(node, "this is not translated");
+
+			case "TemplateLiteral": {
+
+				let parts = [];
+
+				node.quasis.forEach((quasi, index) => {
+
+					if(quasi.value.cooked !== "")
+						parts.push(JSON.stringify(quasi.value.cooked));
+
+					if(index < node.expressions.length)
+						parts.push("_js_text(" + this.expression(node.expressions[index]) + ")");
+				});
+
+				return parts.length === 0 ? '""' : "(" + parts.join(" + ") + ")";
+			}
+
+			case "NewExpression":
+
+				if(node.callee.type === "Identifier" && node.callee.name === "Date")
+					return "_js_date(" + (node.arguments.length > 0 ? this.expression(node.arguments[0]) : "null") + ")";
+
+				if(node.callee.type === "Identifier" && node.callee.name === "Object")
+					return "{}";
+
+				throw new Unsupported(node, "new is only taken of Date");
 
 			case "ArrayExpression":
 
@@ -456,10 +1062,13 @@ class Translator {
 					return "(not " + this.truthy(node.argument) + ")";
 
 				if(node.operator === "-")
-					return "(-" + this.expression(node.argument) + ")";
+					return "(-" + this.num(node.argument, this.expression(node.argument)) + ")";
 
 				if(node.operator === "+")
-					return "float(" + this.expression(node.argument) + ")";
+					return this.num(node.argument, this.expression(node.argument));
+
+				if(node.operator === "~")
+					return "(~int(" + this.expression(node.argument) + "))";
 
 				if(node.operator === "typeof")
 					return "_js_typeof(" + this.expression(node.argument) + ")";
@@ -480,11 +1089,38 @@ class Translator {
 
 			case "UpdateExpression": {
 
-				if(!node.prefix && node.argument.type === "Identifier") {
+				let step = node.operator === "++" ? "+" : "-";
+				let here = node === this.statementNode;
+
+				if(node.argument.type === "Identifier") {
 
 					let name = this.expression(node.argument);
 
-					return name + " " + (node.operator === "++" ? "+" : "-") + "= 1";
+					if(here)
+						return name + " " + step + "= 1";
+
+					/* used for its value: made ahead, where the statement is */
+					if(node.prefix) {
+
+						this.pre.push(name + " " + step + "= 1");
+
+						return name;
+					}
+
+					let old = this.temp();
+
+					this.pre.push("var " + old + " = " + name);
+					this.pre.push(name + " " + step + "= 1");
+
+					return old;
+				}
+
+				if(node.argument.type === "MemberExpression") {
+
+					let object = this.expression(node.argument.object);
+					let key = this.key(node.argument);
+
+					return "_js_bump(" + object + ", " + key + ", " + (step === "+" ? "1" : "-1") + ", " + (node.prefix ? "true" : "false") + ")";
 				}
 
 				throw new Unsupported(node, "this update is not translated");
@@ -535,6 +1171,9 @@ class Translator {
 		/* The libraries a script may name. */
 		if(object.type === "Identifier" && !node.computed) {
 
+			if(object.name === "Number" && (node.property.name === "isFinite" || node.property.name === "isInteger"))
+				return "Callable(self, \"_js_" + (node.property.name === "isFinite" ? "finite" : "integer") + "\")";
+
 			if(object.name === "Math") {
 
 				if(node.property.name === "PI") return "PI";
@@ -568,12 +1207,12 @@ class Translator {
 				return "_js_add(" + left + ", " + right + ")";
 
 			case "-": case "*":
-				return "(" + left + " " + node.operator + " " + right + ")";
+				return "(" + this.num(node.left, left) + " " + node.operator + " " + this.num(node.right, right) + ")";
 
 			case "/":
 				/* Two integers divide to an integer in GDScript and to a
 				   number in JavaScript. */
-				return "_js_div(" + left + ", " + right + ")";
+				return "(" + this.num(node.left, left) + " / " + this.floating(node.right, right) + ")";
 
 			case "%":
 				return "_js_mod(" + left + ", " + right + ")";
@@ -585,16 +1224,38 @@ class Translator {
 				return "(" + left + " != " + right + ")";
 
 			case "<": case ">": case "<=": case ">=":
-				return "(" + left + " " + node.operator + " " + right + ")";
+
+				if(isNum(node.left) && isNum(node.right))
+					return "(" + left + " " + node.operator + " " + right + ")";
+
+				return "_js_" + { "<": "lt", ">": "gt", "<=": "le", ">=": "ge" }[node.operator] + "(" + left + ", " + right + ")";
 
 			case "in":
 				return "_js_has(" + right + ", " + left + ")";
+
+			case "&": case "|": case "^": case "<<": case ">>":
+				return "(int(" + left + ") " + node.operator + " int(" + right + "))";
+
+			case ">>>":
+				return "((int(" + left + ") & 0xFFFFFFFF) >> int(" + right + "))";
 
 			case "instanceof":
 				throw new Unsupported(node, "instanceof is not translated");
 		}
 
 		throw new Unsupported(node, "this operator is not translated");
+	}
+
+	/* an operand as a number: as it is when it certainly is one, and made one otherwise (nothing is NaN, as in JavaScript) */
+	num(node, text) {
+
+		return isNum(node) ? text : "_js_n(" + text + ")";
+	}
+
+	/* a divisor: a float, so that two whole numbers divide to a fraction */
+	floating(node, text) {
+
+		return isNum(node) && node.type !== "Literal" ? "float(" + text + ")" : (node.type === "Literal" ? String(node.value) + (Number.isInteger(node.value) ? ".0" : "") : "_js_n(" + text + ")");
 	}
 
 	/*
@@ -607,6 +1268,22 @@ class Translator {
 	logical(node) {
 
 		let left = this.expression(node.left);
+
+		/* a plain value is read once, ahead, and the other side is only reached when it is wanted */
+		if(pure(node.left) && node.operator !== "??") {
+
+			let held = node.left.type === "Identifier" ? left : this.temp();
+
+			if(held !== left)
+				this.pre.push("var " + held + " = " + left);
+
+			let right = this.expression(node.right);
+
+			return node.operator === "||"
+				? "(" + held + " if _js_truthy(" + held + ") else " + right + ")"
+				: "(" + right + " if _js_truthy(" + held + ") else " + held + ")";
+		}
+
 		let right = "func(): return " + this.expression(node.right);
 
 		if(node.operator === "||")
@@ -629,11 +1306,16 @@ class Translator {
 
 			let name = this.expression(target);
 
-			if(node.operator === "=")
-				return name + " = " + this.expression(node.right);
+			let line = node.operator === "=" ? name + " = " + this.expression(node.right) :
+				name + " = " + this.compound(node.operator, name, this.expression(node.right));
 
-			return name + " = " + this.compound(
-				node.operator, name, this.expression(node.right));
+			if(node === this.statementNode)
+				return line;
+
+			/* used for its value: done ahead, where the statement is, and the name is the value */
+			this.pre.push(line);
+
+			return name;
 		}
 
 		if(target.type !== "MemberExpression")
@@ -658,36 +1340,69 @@ class Translator {
 		switch(operator) {
 
 			case "+=": return "_js_add(" + left + ", " + right + ")";
-			case "-=": return "(" + left + " - " + right + ")";
-			case "*=": return "(" + left + " * " + right + ")";
+			case "-=": return "(_js_n(" + left + ") - _js_n(" + right + "))";
+			case "*=": return "(_js_n(" + left + ") * _js_n(" + right + "))";
 			case "/=": return "_js_div(" + left + ", " + right + ")";
 			case "%=": return "_js_mod(" + left + ", " + right + ")";
+			case "|=": return "(int(" + left + ") | int(" + right + "))";
+			case "&=": return "(int(" + left + ") & int(" + right + "))";
+			case "^=": return "(int(" + left + ") ^ int(" + right + "))";
+			case "<<=": return "(int(" + left + ") << int(" + right + "))";
+			case ">>=": return "(int(" + left + ") >> int(" + right + "))";
 		}
 
 		throw new Error("this assignment is not translated: " + operator);
 	}
 
+	/*
+
+		A callback. One that is only an expression is a lambda in place; one of
+		several lines is written out ahead as a lambda of its own and named,
+		which GDScript allows and which keeps what it sees (by value, which is
+		all a callback that only reads needs).
+
+	*/
 	lambda(node) {
 
 		if(node.async || node.generator)
 			throw new Unsupported(node, "an async or generator function is not translated");
 
+		let inner = new Translator();
+
+		inner.top = false;
+		inner.members = this.members;
+		inner.functions = this.functions;
+		inner.depth = this.depth + 1;
+
+		let params = inner.parameters(node);
+
 		if(node.body.type === "BlockStatement") {
 
-			let body = node.body.body;
+			inner.block(node.body.body);
 
-			if(body.length !== 1 || body[0].type !== "ReturnStatement") {
+		} else if(!inner.forEachLoop(node.body)) {
 
-				throw new Unsupported(node,
-					"a callback of more than one line is only taken by forEach");
-			}
+			let value = inner.expression(node.body);
 
-			return "func(" + node.params.map(entry => local(entry.name)).join(", ")
-				+ "): return " + this.expression(body[0].argument);
+			inner.write("return " + value);
 		}
 
-		return "func(" + node.params.map(entry => local(entry.name)).join(", ")
-			+ "): return " + this.expression(node.body);
+		/* a lambda that holds a method of its own (a function inside the callback) cannot be one: it is a method of the object */
+		if(inner.methods.length > 0)
+			inner.methods.forEach(entry => this.methods.push(entry));
+
+		let plain = inner.lines.length === 1 && inner.lines[0].trim().startsWith("return ");
+
+		if(plain)
+			return "func(" + params.join(", ") + "): " + inner.lines[0].trim();
+
+		let name = this.temp();
+
+		this.pre.push("var " + name + " = func(" + params.join(", ") + "):");
+		inner.lines.forEach(line => this.pre.push(line.slice(this.depth)));
+		this.pre.push("\t" + "return null");
+
+		return name;
 	}
 
 	call(node) {
@@ -700,40 +1415,68 @@ class Translator {
 
 		if(callee.type === "Identifier") {
 
-			if(callee.name === "parseInt") return "int(" + args[0] + ")";
-			if(callee.name === "parseFloat") return "float(" + args[0] + ")";
-			if(callee.name === "isNaN") return "is_nan(float(" + args[0] + "))";
+			if(callee.name === "parseInt") return "floor(_js_n(" + args[0] + "))";
+			if(callee.name === "parseFloat") return "_js_n(" + args[0] + ")";
+			if(callee.name === "isNaN") return "is_nan(_js_n(" + args[0] + "))";
 			if(callee.name === "String") return "_js_text(" + args[0] + ")";
-			if(callee.name === "Number") return "float(" + args[0] + ")";
+			if(callee.name === "Number") return "_js_n(" + args[0] + ")";
 			if(callee.name === "Boolean") return "_js_truthy(" + args[0] + ")";
 
-			if(this.functions != null && !this.functions.has(callee.name)) {
+			if(callee.__b != null && callee.__b.isFn)
+				return method(callee.__b.gd) + "(" + args.join(", ") + ")";
 
-				throw new Unsupported(node,
-					"nothing named " + callee.name + " is defined in this script");
-			}
+			/* a name that holds a function it was given */
+			if(callee.__b != null)
+				return this.nm(callee) + ".call(" + args.join(", ") + ")";
 
-			return method(callee.name) + "(" + args.join(", ") + ")";
+			throw new Unsupported(node,
+				"nothing named " + callee.name + " is defined in this script");
 		}
+
+		/* a function written where it is called */
+		if(callee.type === "ArrowFunctionExpression" || callee.type === "FunctionExpression")
+			return this.lambda(callee) + ".call(" + args.join(", ") + ")";
 
 		if(callee.type !== "MemberExpression")
 			throw new Unsupported(node, "this call is not translated");
 
+		/* a function taken out of a list or a table by a key, and called */
+		if(callee.computed)
+			return this.expression(callee) + ".call(" + args.join(", ") + ")";
+
 		let name = callee.computed ? null : callee.property.name;
 		let host = callee.object;
+
+		/* what the page has (its document, its window) is not here: it answers nothing */
+		if(host.type === "Identifier" && ABSENT.has(host.name))
+			return "null";
+
+		if(host.type === "Identifier" && host.name === "Date" && name === "now")
+			return "_js_now()";
+
+		if(host.type === "Identifier" && host.name === "Object" && name === "entries")
+			return "_js_entries(" + args[0] + ")";
+
+		if(host.type === "Identifier" && host.name === "Object" && name === "fromEntries")
+			return "_js_from_entries(" + args[0] + ")";
+
+		if(host.type === "Identifier" && host.name === "Number" && (name === "isFinite" || name === "isInteger"))
+			return "_js_" + (name === "isFinite" ? "finite" : "integer") + "(" + args[0] + ")";
 
 		if(host.type === "Identifier" && !callee.computed) {
 
 			if(host.name === "Math" && MATH[name] != null) {
 
-				if(name === "min" || name === "max")
-					return MATH[name] + "(" + args.join(", ") + ")";
+				let given = node.arguments.map((entry, index) => this.num(entry, args[index]));
 
-				return MATH[name] + "(" + args.map(a => "float(" + a + ")").join(", ") + ")";
+				if(name === "round")
+					return "floor(" + given[0] + " + 0.5)";
+
+				return MATH[name] + "(" + given.join(", ") + ")";
 			}
 
 			if(host.name === "Math" && name === "hypot")
-				return "_js_hypot([" + args.join(", ") + "])";
+				return "_js_hypot([" + node.arguments.map((entry, index) => this.num(entry, args[index])).join(", ") + "])";
 
 			if(host.name === "Math" && name === "random")
 				return "randf()";
@@ -742,7 +1485,7 @@ class Translator {
 				return "JSON.parse_string(" + args[0] + ")";
 
 			if(host.name === "JSON" && name === "stringify")
-				return "JSON.stringify(" + args[0] + ")";
+				return "_js_json(" + args[0] + ")";
 
 			if(host.name === "Object" && name === "keys")
 				return "_js_keys(" + args[0] + ")";
@@ -766,6 +1509,16 @@ class Translator {
 			case "shift": return "_js_shift(" + object + ")";
 			case "indexOf": return "_js_index_of(" + object + ", " + args[0] + ")";
 			case "includes": return "(_js_index_of(" + object + ", " + args[0] + ") >= 0)";
+			case "trim": return "str(" + object + ").strip_edges()";
+			case "padStart": return "_js_pad(" + object + ", " + args[0] + ", " + (args[1] || '" "') + ", true)";
+			case "padEnd": return "_js_pad(" + object + ", " + args[0] + ", " + (args[1] || '" "') + ", false)";
+			case "repeat": return "str(" + object + ").repeat(int(" + args[0] + "))";
+			case "charAt": return "_js_char(" + object + ", " + args[0] + ")";
+			case "startsWith": return "str(" + object + ").begins_with(" + args[0] + ")";
+			case "endsWith": return "str(" + object + ").ends_with(" + args[0] + ")";
+			case "toLocaleString": return "_js_locale(" + object + ")";
+			case "test": return "_js_re_test(" + object + ", " + args[0] + ")";
+			case "replace": return "_js_replace(" + object + ", " + args[0] + ", " + args[1] + ")";
 			case "join": return "_js_join(" + object + ", " + (args[0] || '""') + ")";
 			case "slice": return "_js_slice(" + object + ", " + (args[0] || "0")
 				+ ", " + (args[1] != null ? args[1] : "null") + ")";
@@ -835,11 +1588,20 @@ func _js_nullish(a, b: Callable):
 	return b.call() if a == null else a
 
 
+## A number used to name a field names it by its text: table[1] is table["1"].
+func _js_key(k):
+	if k is int:
+		return str(k)
+	if k is float:
+		return str(int(k)) if k == floorf(k) and absf(k) < 1e15 else str(k)
+	return k
+
+
 func _js_get(o, k):
 	if o == null:
 		return null
 	if o is Dictionary:
-		return o.get(k)
+		return o.get(_js_key(k))
 	if o is Array:
 		var i = int(k) if (k is int or k is float) else -1
 		return o[i] if i >= 0 and i < o.size() else null
@@ -851,7 +1613,7 @@ func _js_get(o, k):
 
 func _js_put(o, k, value):
 	if o is Dictionary:
-		o[k] = value
+		o[_js_key(k)] = value
 	elif o is Array and (k is int or k is float):
 		var i = int(k)
 		while o.size() <= i:
@@ -862,13 +1624,13 @@ func _js_put(o, k, value):
 
 func _js_erase(o, k) -> bool:
 	if o is Dictionary:
-		return o.erase(k)
+		return o.erase(_js_key(k))
 	return false
 
 
 func _js_has(o, k) -> bool:
 	if o is Dictionary:
-		return o.has(k)
+		return o.has(_js_key(k))
 	if o is Array:
 		return o.has(k)
 	return false
@@ -884,14 +1646,53 @@ func _js_len(o) -> int:
 	return 0
 
 
+func _js_n(v) -> float:
+	if v is float:
+		return v
+	if v is int:
+		return float(v)
+	if v == null:
+		return NAN
+	if v is bool:
+		return 1.0 if v else 0.0
+	if v is String:
+		var t = v.strip_edges()
+		if t == "":
+			return 0.0
+		return float(t) if t.is_valid_float() else NAN
+	return NAN
+
+
 func _js_add(a, b):
 	if a is String or b is String:
 		return _js_text(a) + _js_text(b)
-	if a == null:
-		a = 0
-	if b == null:
-		b = 0
-	return a + b
+	if (a is Array or a is Dictionary) or (b is Array or b is Dictionary):
+		return _js_text(a) + _js_text(b)
+	return _js_n(a) + _js_n(b)
+
+
+func _js_lt(a, b) -> bool:
+	if a is String and b is String:
+		return a < b
+	return _js_n(a) < _js_n(b)
+
+
+func _js_gt(a, b) -> bool:
+	if a is String and b is String:
+		return a > b
+	return _js_n(a) > _js_n(b)
+
+
+func _js_le(a, b) -> bool:
+	if a is String and b is String:
+		return a <= b
+	return _js_n(a) <= _js_n(b)
+
+
+func _js_ge(a, b) -> bool:
+	if a is String and b is String:
+		return a >= b
+	return _js_n(a) >= _js_n(b)
 
 
 func _js_text(v) -> String:
@@ -905,13 +1706,11 @@ func _js_text(v) -> String:
 
 
 func _js_div(a, b):
-	return float(a) / float(b)
+	return _js_n(a) / _js_n(b)
 
 
 func _js_mod(a, b):
-	if a is int and b is int:
-		return a % b
-	return fmod(float(a), float(b))
+	return fmod(_js_n(a), _js_n(b))
 
 
 func _js_typeof(v) -> String:
@@ -955,9 +1754,10 @@ func _js_assign(parts: Array):
 	return out
 
 
-func _js_push(o, v):
+func _js_push(o, ...values):
 	if o is Array:
-		o.append(v)
+		for v in values:
+			o.append(v)
 		return o.size()
 	return 0
 
@@ -1018,7 +1818,7 @@ func _js_concat(o, other):
 
 
 func _js_fixed(v, places) -> String:
-	return String.num(float(v), int(places))
+	return String.num(_js_n(v), int(places))
 
 
 func _js_split(o, sep) -> Array:
@@ -1030,41 +1830,56 @@ func _js_split(o, sep) -> Array:
 func _js_map(o, fn: Callable) -> Array:
 	var out = []
 	if o is Array:
+		var two = fn.get_argument_count() > 1
+		var at = 0
 		for each in o:
-			out.append(fn.call(each))
+			out.append(fn.call(each, at) if two else fn.call(each))
+			at += 1
 	return out
 
 
 func _js_filter(o, fn: Callable) -> Array:
 	var out = []
 	if o is Array:
+		var two = fn.get_argument_count() > 1
+		var at = 0
 		for each in o:
-			if _js_truthy(fn.call(each)):
+			if _js_truthy(fn.call(each, at) if two else fn.call(each)):
 				out.append(each)
+			at += 1
 	return out
 
 
 func _js_some(o, fn: Callable) -> bool:
 	if o is Array:
+		var two = fn.get_argument_count() > 1
+		var at = 0
 		for each in o:
-			if _js_truthy(fn.call(each)):
+			if _js_truthy(fn.call(each, at) if two else fn.call(each)):
 				return true
+			at += 1
 	return false
 
 
 func _js_every(o, fn: Callable) -> bool:
 	if o is Array:
+		var two = fn.get_argument_count() > 1
+		var at = 0
 		for each in o:
-			if not _js_truthy(fn.call(each)):
+			if not _js_truthy(fn.call(each, at) if two else fn.call(each)):
 				return false
+			at += 1
 	return true
 
 
 func _js_find(o, fn: Callable):
 	if o is Array:
+		var two = fn.get_argument_count() > 1
+		var at = 0
 		for each in o:
-			if _js_truthy(fn.call(each)):
+			if _js_truthy(fn.call(each, at) if two else fn.call(each)):
 				return each
+			at += 1
 	return null
 
 
@@ -1107,8 +1922,153 @@ func _js_reduce(o, fn: Callable, start):
 func _js_hypot(parts: Array) -> float:
 	var total = 0.0
 	for each in parts:
-		total += float(each) * float(each)
+		total += _js_n(each) * _js_n(each)
 	return sqrt(total)
+
+
+## --- what scripts of the page needed besides ---
+
+var _re_cache = {}
+
+
+func _js_re(pattern: String, flags: String):
+	var key = flags + "/" + pattern
+
+	if not _re_cache.has(key):
+		var made = RegEx.new()
+		made.compile(("(?i)" if flags.contains("i") else "") + pattern)
+		_re_cache[key] = {"re": made, "global": flags.contains("g")}
+
+	return _re_cache[key]
+
+
+func _js_re_test(re, v) -> bool:
+	return re is Dictionary and re.has("re") and re["re"].search(str(v)) != null
+
+
+func _js_replace(o, what, by):
+	var text = str(o)
+
+	if what is Dictionary and what.has("re"):
+		return what["re"].sub(text, str(by), what["global"])
+
+	var at = text.find(str(what))
+
+	return text if at < 0 else text.substr(0, at) + str(by) + text.substr(at + str(what).length())
+
+
+func _js_pad(o, n, fill, left: bool) -> String:
+	var text = _js_text(o)
+	var want = int(n)
+
+	if text.length() >= want or str(fill) == "":
+		return text
+
+	var pad = ""
+
+	while pad.length() < want - text.length():
+		pad += str(fill)
+
+	pad = pad.substr(0, want - text.length())
+
+	return pad + text if left else text + pad
+
+
+func _js_char(o, i) -> String:
+	var text = str(o)
+	var at = int(i)
+
+	return text[at] if at >= 0 and at < text.length() else ""
+
+
+func _js_locale(v) -> String:
+	if v is Dictionary and v.has("t"):
+		return Time.get_datetime_string_from_unix_time(int(float(v["t"]) / 1000.0), true)
+
+	if v is int or v is float:
+		var whole = str(int(v))
+		var out = ""
+
+		for i in range(whole.length()):
+			if i > 0 and (whole.length() - i) % 3 == 0 and whole[i - 1] != "-":
+				out += ","
+
+			out += whole[i]
+
+		return out
+
+	return str(v)
+
+
+func _js_date(v):
+	return {"t": float(v) if v != null else _js_now()}
+
+
+func _js_now() -> float:
+	return Time.get_unix_time_from_system() * 1000.0
+
+
+func _js_entries(o) -> Array:
+	var out = []
+
+	if o is Dictionary:
+		for k in o.keys():
+			out.append([k, o[k]])
+
+	return out
+
+
+func _js_from_entries(list) -> Dictionary:
+	var out = {}
+
+	if list is Array:
+		for pair in list:
+			if pair is Array and pair.size() > 1:
+				out[pair[0]] = pair[1]
+
+	return out
+
+
+func _js_finite(v) -> bool:
+	return (v is int or v is float) and not is_nan(float(v)) and not is_inf(float(v))
+
+
+func _js_integer(v) -> bool:
+	return _js_finite(v) and float(v) == floor(float(v))
+
+
+func _js_json(v):
+	if v == null:
+		return "null"
+	if v is bool:
+		return "true" if v else "false"
+	if v is int or v is float:
+		if v is float and (is_nan(v) or is_inf(v)):
+			return "null"
+		return _js_text(v)
+	if v is String:
+		return JSON.stringify(v)
+	if v is Array:
+		var parts = []
+		for each in v:
+			parts.append("null" if each == null else _js_json(each))
+		return "[" + ",".join(parts) + "]"
+	if v is Dictionary:
+		var parts = []
+		for k in v.keys():
+			if v[k] != null:
+				parts.append(JSON.stringify(str(k)) + ":" + _js_json(v[k]))
+		return "{" + ",".join(parts) + "}"
+	return "null"
+
+
+func _js_bump(o, k, delta, prefix: bool):
+	var old = _js_get(o, k)
+	var now = (0.0 if old == null else float(old)) + delta
+
+	_js_put(o, k, now)
+
+	return now if prefix else old
 `;
 
 /*
@@ -1131,6 +2091,8 @@ const translate = (source) => {
 
 		throw new Error("could not read the JavaScript: " + error.message);
 	}
+
+	analyse(tree);
 
 	let body = tree.body[0].body.body;
 
@@ -1164,13 +2126,12 @@ const translate = (source) => {
 		Object.keys(node).forEach(key => gather(node[key]));
 	};
 
-	gather(body);
+	/* (names are resolved by `analyse`) */
 
 	let translator = new Translator();
 
 	translator.top = true;
 	translator.depth = 1;
-	translator.functions = functions;
 
 	translator.block(body);
 
@@ -1187,7 +2148,12 @@ const translate = (source) => {
 		out.push("");
 	}
 
-	out.push("func run(state: String, path: String) -> Variant:");
+	out.push("var _state = null");
+	out.push("var _path = null");
+	out.push("");
+	out.push("func run(state, path) -> Variant:");
+	out.push("\t_state = state");
+	out.push("\t_path = path");
 	out.push(...translator.lines);
 	out.push("\treturn null");
 

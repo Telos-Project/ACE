@@ -8,6 +8,16 @@ extends Node3D
 const AceDocument = preload("res://addons/ace/ace_document.gd")
 const AceOperators = preload("res://addons/ace/ace_operators.gd")
 const AceScripts = preload("res://addons/ace/ace_scripts.gd")
+const AceShaders = preload("res://addons/ace/ace_shaders.gd")
+const AceTerrain = preload("res://addons/ace/ace_terrain.gd")
+const AceCharacter = preload("res://addons/ace/ace_character.gd")
+const AceScatter = preload("res://addons/ace/ace_scatter.gd")
+const AceServices = preload("res://addons/ace/ace_services.gd")
+const AceWater = preload("res://addons/ace/ace_water.gd")
+const AceClouds = preload("res://addons/ace/ace_clouds.gd")
+const AceParticles = preload("res://addons/ace/ace_particles.gd")
+const AceNetwork = preload("res://addons/ace/ace_network.gd")
+const AceText = preload("res://addons/ace/ace_text.gd")
 
 @export var document_path: String = "res://document.json"
 @export var manifest_path: String = "res://assets/manifest.json"
@@ -41,6 +51,17 @@ var time_scale: float = 1.0
 var _doc = null
 var _ops = null
 var _scripts = null
+var shaders = null
+var terrain = null
+var solids = null
+var scatter = null
+var services = null
+var water = null
+var clouds = null
+var particles = null
+var network = null
+var typography = null
+var terrains: Dictionary = {}
 
 var _camera_claimed: bool = false
 var _ambient: Color = Color(0, 0, 0)
@@ -62,6 +83,24 @@ func _ready() -> void:
 	_doc = AceDocument.new()
 	_ops = AceOperators.new()
 	_scripts = AceScripts.new()
+	shaders = AceShaders.new()
+	terrain = AceTerrain.new()
+	solids = AceCharacter.new()
+	scatter = AceScatter.new()
+	services = AceServices.new()
+	water = AceWater.new()
+	clouds = AceClouds.new()
+	particles = AceParticles.new()
+	network = AceNetwork.new()
+	typography = AceText.new()
+
+	var settings = FileAccess.open("res://ace_settings.json", FileAccess.READ)
+
+	if settings != null:
+		var held = JSON.parse_string(settings.get_as_text())
+
+		if held is Dictionary:
+			assets_root = str(held.get("root", ""))
 
 	var file = FileAccess.open(manifest_path, FileAccess.READ)
 
@@ -119,20 +158,35 @@ func _process(delta: float) -> void:
 	errors = []
 	frame += 1
 
+	_lap("")
 	_sync(delta)
+	_lap("sync")
 
-	resolved = _doc.collect(data)
+	if _walk_again or resolved["components"].is_empty():
+		resolved = _doc.collect(data)
+		_walk_again = false
+		_references()
+
+	_lap("collect")
+
+	_answer_references()
 
 	if frame == 1:
 		_run_scripts("start")
 
 	_run_scripts("update")
+	_lap("scripts")
 
 	_reconcile()
+	_lap("reconcile")
 	_consume()
+	_lap("consume")
 	_reflect()
+	_lap("reflect")
 	_update()
+	_lap("update")
 	_flush()
+	_lap("flush")
 
 	for problem in resolved["errors"]:
 		errors.append({
@@ -148,6 +202,98 @@ func _process(delta: float) -> void:
 	_pointer["wheel"] = 0.0
 	_pressed = {}
 	_released = {}
+
+	_testing()
+
+
+## For testing a game without a person: `ACE_PATCH` names a file whose patch is
+## put into the document at frame 30, `ACE_SHOT` is `file.png:frames` and saves
+## the picture after that many frames and quits, `ACE_REPORT` is a file that
+## the runtime's errors and the frame times are written to on the way out.
+var _engine_signature: String = "-"
+var _walk_again: bool = true
+var _times: Array = []
+var _clock: int = 0
+var _laps: Dictionary = {}
+var _lap_at: int = 0
+
+
+## Where the time of a frame goes, by part, for finding what is slow.
+func _lap(part: String) -> void:
+	var now = Time.get_ticks_usec()
+
+	if part == "" and frame == 60:
+		_laps = {}
+
+	if part != "":
+		_laps[part] = float(_laps.get(part, 0.0)) + (now - _lap_at) / 1000.0
+
+	_lap_at = now
+
+
+func _testing() -> void:
+	var now = Time.get_ticks_usec()
+
+	if _clock != 0:
+		_times.append((now - _clock) / 1000.0)
+
+	_clock = now
+
+	## `ACE_PATCH` is `file@frame,file@frame`: each put into the document at its frame
+	for entry in OS.get_environment("ACE_PATCH").split(",", false):
+		var pieces = entry.rsplit("@", true, 1)
+		var at = int(pieces[1]) if pieces.size() > 1 else 30
+
+		if frame == at and FileAccess.file_exists(pieces[0]):
+			var patch = JSON.parse_string(FileAccess.open(pieces[0], FileAccess.READ).get_as_text())
+
+			if patch is Dictionary:
+				_doc.merge(data, patch)
+				_walk_again = true
+
+	## `ACE_SERIES` is `prefix:frame,frame,...`: a picture at each of those
+	## frames (prefix + frame + ".png"), the run going on to the last.
+	var series = OS.get_environment("ACE_SERIES")
+
+	if series != "":
+		var halves = series.rsplit(":", true, 1)
+
+		for each in halves[1].split(","):
+			if int(each) == frame:
+				get_viewport().get_texture().get_image().save_png(halves[0] + each + ".png")
+
+	var shot = OS.get_environment("ACE_SHOT")
+
+	if shot == "":
+		return
+
+	var parts = shot.rsplit(":", true, 1)
+
+	if frame < int(parts[1]):
+		return
+
+	get_viewport().get_texture().get_image().save_png(parts[0])
+
+	if OS.get_environment("ACE_DUMP") != "":
+		FileAccess.open(OS.get_environment("ACE_DUMP"), FileAccess.WRITE).store_string(JSON.stringify(data))
+
+	var report = OS.get_environment("ACE_REPORT")
+
+	if report != "":
+		var sorted = _times.duplicate()
+		sorted.sort()
+
+		var out = FileAccess.open(report, FileAccess.WRITE)
+
+		out.store_string(JSON.stringify({
+			"frames": frame,
+			"median_ms": sorted[sorted.size() / 2] if sorted.size() > 0 else 0,
+			"parts_ms_per_frame": _laps.keys().reduce(func(a, k): a[k] = snappedf(_laps[k] / maxf(1.0, frame - 60), 0.01); return a, {}),
+			"mean_ms": (_times.reduce(func(a, b): return a + b, 0.0) / maxf(1.0, _times.size())),
+			"errors": errors.slice(0, 40)
+		}, "\t"))
+
+	get_tree().quit()
 
 
 ## Comparisons kept as methods rather than as lambdas: a lambda body is
@@ -235,9 +381,20 @@ func _announce() -> void:
 
 ## A source is looked up in the manifest the exporter wrote, which maps the
 ## location a document names to the file that was fetched for it.
+## Where the game's own files are, when the project is not a copy of them: the
+## folder that holds the document's `Assets`, written by the exporter.
+var assets_root: String = ""
+
+
 func resolve_asset(source: String) -> String:
 	if manifest.has(source):
 		return str(manifest[source])
+
+	if assets_root != "" and not source.begins_with("http") and not source.begins_with("stream:"):
+		var found = assets_root.path_join(source)
+
+		if FileAccess.file_exists(found):
+			return found
 
 	if source.begins_with("res://"):
 		return source
@@ -335,7 +492,62 @@ func _read(path: String) -> Variant:
 		"ogg":
 			return AudioStreamOggVorbis.load_from_file(path)
 
+		"wav":
+			return _wav(FileAccess.get_file_as_bytes(path))
+
+		"ogv":
+			var film = VideoStreamTheora.new()
+			film.file = path
+
+			return film
+
 	return null
+
+
+## A WAV file of PCM: Godot reads the others at import, and a file read as it is
+## here is not imported.
+func _wav(bytes: PackedByteArray) -> AudioStreamWAV:
+	if bytes.size() < 44 or bytes.slice(0, 4).get_string_from_ascii() != "RIFF":
+		return null
+
+	var at = 12
+	var channels = 1
+	var rate = 44100
+	var bits = 16
+	var pcm = PackedByteArray()
+
+	while at + 8 <= bytes.size():
+		var name = bytes.slice(at, at + 4).get_string_from_ascii()
+		var size = bytes.decode_u32(at + 4)
+		var body = at + 8
+
+		if name == "fmt ":
+			channels = bytes.decode_u16(body + 2)
+			rate = bytes.decode_u32(body + 4)
+			bits = bytes.decode_u16(body + 14)
+		elif name == "data":
+			pcm = bytes.slice(body, mini(body + size, bytes.size()))
+			break
+
+		at = body + size + (size % 2)
+
+	if pcm.is_empty():
+		return null
+
+	var made = AudioStreamWAV.new()
+
+	made.mix_rate = rate
+	made.stereo = channels == 2
+	made.format = AudioStreamWAV.FORMAT_8_BITS if bits == 8 else AudioStreamWAV.FORMAT_16_BITS
+
+	if bits == 8:
+		## WAV's eight bits are unsigned; Godot's are signed
+		for i in pcm.size():
+			pcm[i] = (pcm[i] + 128) % 256
+
+	made.data = pcm
+
+	return made
 
 
 func load_image(source: String) -> Image:
@@ -360,7 +572,7 @@ func textures_settled() -> bool:
 	return true
 
 
-func texture_named(reference) -> Texture2D:
+func texture_named(reference) -> Texture:
 	var element = _doc.get_element(data, reference)
 
 	if element.is_empty():
@@ -375,6 +587,43 @@ func texture_named(reference) -> Texture2D:
 			return instance["object"].get("texture")
 
 	return null
+
+
+## A moving picture, played over and over without sound (as the browser plays
+## one), and given as the picture it is at the moment.
+var _films: Dictionary = {}
+
+
+func film_texture(film: VideoStream) -> Texture:
+	if _films.has(film):
+		return _films[film].get_video_texture()
+
+	var player = VideoStreamPlayer.new()
+
+	player.stream = film
+	player.loop = true
+	player.volume_db = -80.0
+
+	## The player decodes, and is not seen: it sits in a box one pixel wide
+	## that cuts off all but a corner of it.
+	var box = Control.new()
+
+	box.clip_contents = true
+	box.custom_minimum_size = Vector2(1, 1)
+	box.size = Vector2(1, 1)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.add_child(player)
+
+	var layer = CanvasLayer.new()
+
+	layer.layer = -100
+	layer.add_child(box)
+	add_child(layer)
+
+	player.play()
+	_films[film] = player
+
+	return player.get_video_texture()
 
 
 func clips_of(node: Node) -> Array:
@@ -501,7 +750,7 @@ func body_for(entity_key: String, body_data = null) -> Node3D:
 	if bodies.has(entity_key) and is_instance_valid(bodies[entity_key]):
 		return bodies[entity_key]
 
-	var path: Array = JSON.parse_string(entity_key)
+	var path: Array = Array(entity_key.split("/")) if entity_key != "" else []
 	var parent = node_for(path)
 
 	var mode = "static"
@@ -543,14 +792,14 @@ func body_for(entity_key: String, body_data = null) -> Node3D:
 	return made
 
 
+## What each entity holds, by type, kept as instances come and go.
+var _held: Dictionary = {}
+
+
 func sibling(entity_key: String, type: String) -> Variant:
-	for id in instances.keys():
-		var instance = instances[id]
+	var here = _held.get(entity_key)
 
-		if instance["entityKey"] == entity_key and instance["type"] == type:
-			return instance
-
-	return null
+	return here.get(type) if here != null else null
 
 
 func claim_camera() -> bool:
@@ -582,6 +831,16 @@ func set_state(record: Dictionary, values: Dictionary) -> void:
 
 	for key in values.keys():
 		state[id][key] = values[key]
+
+
+## The state said whole, so that what was there and is not said is gone.
+func replace_state(record: Dictionary, values: Dictionary) -> void:
+	state[_doc.identity(record)] = values.duplicate()
+
+
+## A command that ended, said back to the main thread.
+func _command_ended(instance: Dictionary, token: int, out: PackedByteArray, err: PackedByteArray, code: int, base64: bool, revision: int) -> void:
+	network.ended(self, instance, token, out, err, code, base64, revision)
 
 
 func clear_state(id: String) -> void:
@@ -635,14 +894,14 @@ func _consume() -> void:
 
 	## Entity transform fields are consumable only where the entity carries a
 	## dynamic body; otherwise they are authored state and must persist.
-	for record in resolved["entities"]:
-		var body = null
+	var held = {}
 
-		for candidate in resolved["components"]:
-			if (candidate["type"] == "body"
-					and candidate["entityKey"] == record["key"]):
-				body = candidate
-				break
+	for candidate in resolved["components"]:
+		if candidate["type"] == "body" and not held.has(candidate["entityKey"]):
+			held[candidate["entityKey"]] = candidate
+
+	for record in resolved["entities"]:
+		var body = held.get(record["key"])
 
 		if body == null:
 			continue
@@ -731,7 +990,43 @@ func _apply_consumable(instance: Dictionary, field: String, value) -> void:
 
 # ---------------------------------------------------------------- reconciler
 
+var _reconciled = null
+var _watched: Array = []
+
+
+## When the document has not been walked again nothing has come or gone, so
+## only what is rebuilt on a change of data need be looked at.
 func _reconcile() -> void:
+	if is_same(_reconciled, resolved):
+		for living in _watched:
+			if not instances.has(living["id"]):
+				continue
+
+			var current = living["record"]
+
+			if (current["data"] != living["data"]
+					or current["element"].get("source") != living["source"]
+					or current["element"].get("content") != living["content"]):
+				var previous = {"data": living["data"], "source": living["source"], "content": living["content"]}
+
+				living["data"] = current["data"].duplicate(true)
+				living["source"] = current["element"].get("source")
+				living["content"] = current["element"].get("content")
+
+				_change(living, previous)
+
+		return
+
+	_reconcile_all()
+	_reconciled = resolved
+	_watched = []
+
+	for id in instances.keys():
+		if instances[id]["type"] in _REBUILT:
+			_watched.append(instances[id])
+
+
+func _reconcile_all() -> void:
 	var present = {}
 	var order = _ops.table()
 
@@ -748,6 +1043,9 @@ func _reconcile() -> void:
 		var going = instances[id]
 
 		_ops.destroy(self, going["type"], going)
+
+		if _held.has(going["entityKey"]):
+			_held[going["entityKey"]].erase(going["type"])
 
 		instances.erase(id)
 		clear_state(id)
@@ -797,6 +1095,13 @@ func _reconcile() -> void:
 
 		built["object"] = object
 		instances[id] = built
+		built["turn"] = instances.size()
+
+		if not _held.has(built["entityKey"]):
+			_held[built["entityKey"]] = {}
+
+		if not _held[built["entityKey"]].has(built["type"]):
+			_held[built["entityKey"]][built["type"]] = built
 
 	## Change is compared against data, source and content, and never against
 	## state, which is what makes it safe for the engine to write into the
@@ -810,10 +1115,19 @@ func _reconcile() -> void:
 
 		living["record"] = current
 
+		## Most kinds are not rebuilt when their data changes; they read it as it
+		## is, each frame. For those the data is the document's own, and nothing
+		## is compared.
+		if not (living["type"] in _REBUILT):
+			living["data"] = current["data"]
+
+			if (current["element"].get("source") == living["source"]
+					and current["element"].get("content") == living["content"]):
+				continue
+
 		var changed = (
-			JSON.stringify(current["data"]) != JSON.stringify(living["data"])
-			or JSON.stringify(current["element"].get("source"))
-				!= JSON.stringify(living["source"])
+			current["data"] != living["data"]
+			or current["element"].get("source") != living["source"]
 			or current["element"].get("content") != living["content"]
 		)
 
@@ -833,18 +1147,20 @@ func _reconcile() -> void:
 		_change(living, previous)
 
 
+const _REBUILT = ["material", "text", "animation", "particles", "mesh"]
+
+
 func _change(instance: Dictionary, _previous: Dictionary) -> void:
 	match instance["type"]:
 		"material":
 			_ops.apply_material(self, instance, instance["object"])
 		"text":
-			var label = instance["object"].get("label")
-			if label != null:
-				label.text = str(instance["content"])
-				label.modulate = _ops.colour(
-					instance["data"].get("color"), Color(1, 1, 1, 1))
+			if instance["object"].get("label") != null:
+				typography.apply(self, instance, instance["object"])
 		"animation":
 			_ops.apply_clip(self, instance, instance["object"])
+		"particles":
+			particles.apply(self, instance, instance["object"])
 		"mesh":
 			## Instance lists change constantly in a tiled scene; the rest is a
 			## rebuild.
@@ -873,11 +1189,32 @@ func _change(instance: Dictionary, _previous: Dictionary) -> void:
 func _update() -> void:
 	for id in instances.keys():
 		var instance = instances[id]
+		var began = Time.get_ticks_usec()
+		_update_one(instance)
+		_laps["u:" + instance["type"]] = float(_laps.get("u:" + instance["type"], 0.0)) + (Time.get_ticks_usec() - began) / 1000.0
+
+
+func _update_one(instance: Dictionary) -> void:
+	if true:
 
 		match instance["type"]:
-			"world": _ops.bind_sky(self, instance, instance["object"])
+			"world":
+				_ops.bind_sky(self, instance, instance["object"])
+				_ops.bind_grade(self, instance, instance["object"])
 			"mesh": _ops.bind_material(self, instance, instance["object"])
 			"body": _update_body(instance)
+			"terrain": terrain.update(self, instance)
+			"scatter": scatter.update(self, instance)
+			"storage": services.storage_update(self, instance)
+			"water": water.update(self, instance)
+			"clouds": clouds.update(self, instance)
+			"particles": particles.update(self, instance)
+			"http": network.http_update(self, instance)
+			"command": network.command_update(self, instance)
+			"socket": network.socket_update(self, instance)
+			"speech": services.speech_update(self, instance)
+			"obstacle": solids.obstacle_update(self, instance)
+			"character": solids.character_update(self, instance, get_process_delta_time())
 			"query": _update_query(instance)
 			"audio":
 				var player = instance["object"].get("player")
@@ -886,15 +1223,32 @@ func _update() -> void:
 						"playing": player.playing
 					})
 			"animation":
-				var motion: AnimationPlayer = instance["object"].get("player")
+				var held_player = instance["object"].get("player")
+
+				if not is_instance_valid(held_player):
+					instance["object"]["player"] = null
+					instance.erase("searched")
+					held_player = null
+				elif false:
+					pass
+
+				var motion: AnimationPlayer = held_player
 
 				if motion == null:
-					## A model that loaded after the component was built.
-					instance["object"]["player"] = _rebind(instance)
+					## A model that loaded after the component was built: looked
+					## for now and then, and not every frame.
+					if frame < int(instance.get("rebind_at", 0)):
+						return
 
+					instance["rebind_at"] = frame + 20
+					instance["object"]["player"] = _rebind(instance)
 					_ops.apply_clip(self, instance, instance["object"])
 
-					continue
+					return
+
+				## said of a clip a few times a second, each at its own turn
+				if (frame + int(instance.get("turn", 0))) % 4 != 0:
+					return
 
 				set_state(instance["record"], {
 					"playing": motion.is_playing(),
@@ -903,11 +1257,223 @@ func _update() -> void:
 				})
 
 
+## Heights read from a picture, as fractions of the way from lowest to highest,
+## and kept: a picture is read once however many things use it.
+func heights_of(source: String, encoding: String) -> Dictionary:
+	var key = source + "|" + encoding
+
+	if _heights.has(key):
+		return _heights[key]
+
+	var image = load_image(source)
+	var made = {}
+
+	if image != null:
+		made = {
+			"heights": terrain.decode(image, encoding),
+			"width": image.get_width(), "height": image.get_height()
+		}
+
+	_heights[key] = made
+
+	return made
+
+
+var _heights: Dictionary = {}
+
+
+## The cube the world's background is, which a shiny thing shows.
+func sky_cube() -> Cubemap:
+	for record in resolved["components"]:
+		if record["type"] != "world":
+			continue
+
+		var background = record["data"].get("background")
+
+		if background is Dictionary:
+			var found = texture_named(background.get("texture"))
+
+			if found is Cubemap:
+				return found
+
+		break
+
+	return null
+
+
+## Packages named by a location (Liberty §2.7): asked for the frame after they
+## are named, let go the frame after they are not.
+var _refs: Dictionary = {}
+var _refs_asked: Array = []
+
+
+func _references() -> void:
+	for location in _doc.named.keys():
+		if not _refs.has(location):
+			_refs[location] = "loading"
+			_refs_asked.append(location)
+
+	for location in _refs.keys():
+		if not _doc.named.has(location):
+			_refs.erase(location)
+			_doc.externals.erase(location)
+			_refs_asked.erase(location)
+			_walk_again = true
+
+
+func _answer_references() -> void:
+	if _refs_asked.is_empty():
+		return
+
+	var location = _refs_asked.pop_front()
+	var path = resolve_asset(location)
+	var pkg = null
+
+	if path != "" and FileAccess.file_exists(path):
+		pkg = JSON.parse_string(FileAccess.get_file_as_string(path))
+
+	if pkg is Dictionary:
+		_doc.externals[location] = pkg
+		_refs[location] = "loaded"
+		_walk_again = true
+	else:
+		_refs[location] = "failed"
+		push_warning("ACE: the package at " + location + " could not be read")
+
+
+## The camera that is looking, which is what a view-dependent thing is drawn for.
+func viewer() -> Camera3D:
+	return get_viewport().get_camera_3d()
+
+
+## What the scene looks like, as a shader wants it: the first directional light
+## and first ambient light, the haze, and the exposure.
+func scene_look() -> Dictionary:
+	if _look_frame == frame:
+		return _look
+
+	_look_frame = frame
+
+	var sun_dir = Vector3(0.3, 0.8, 0.4).normalized()
+	var sun_color = Vector3.ZERO
+	var sky = Vector3(0.3, 0.3, 0.3)
+	var ground = Vector3(0.1, 0.1, 0.1)
+	var seen_sun = false
+	var seen_sky = false
+
+	for id in instances.keys():
+		var held = instances[id]
+
+		if held["type"] != "light":
+			continue
+
+		var light = held["data"]
+		var kind = str(light.get("type", "directional"))
+		var tint = _ops.colour(light.get("color"), Color(1, 1, 1))
+		var power = float(light.get("intensity", 1.0))
+
+		if light.get("on") == false:
+			continue
+
+		if kind == "directional" and not seen_sun:
+			var node = held["object"].get("light")
+
+			if node != null:
+				sun_dir = node.global_basis.z.normalized()
+				sun_color = Vector3(tint.r, tint.g, tint.b) * power
+				seen_sun = true
+
+		elif kind == "ambient" and not seen_sky:
+			sky = Vector3(tint.r, tint.g, tint.b) * power
+
+			var under = _ops.colour(light.get("ground"), Color(0, 0, 0))
+
+			ground = Vector3(under.r, under.g, under.b) * power
+			seen_sky = true
+
+	var haze = Color(0, 0, 0)
+	var density = 0.0
+	var exposure = 1.0
+
+	for record in resolved["components"]:
+		if record["type"] != "world":
+			continue
+
+		var world = record["data"]
+
+		if world.get("fog") is Dictionary:
+			haze = _ops.colour(world["fog"].get("color", world["fog"].get("colour")), Color(1, 1, 1))
+			density = float(world["fog"].get("density", 0.0))
+
+		if world.get("post") is Dictionary:
+			exposure = float(world["post"].get("exposure", 1.0))
+
+		break
+
+	_look = {
+		"sunDir": sun_dir, "sunColor": sun_color, "skyColor": sky,
+		"groundColor": ground, "fogColor": Vector3(haze.r, haze.g, haze.b),
+		"fogDensity": density, "exposure": exposure
+	}
+
+	return _look
+
+
+var _look: Dictionary = {}
+var _look_frame: int = -1
+
+
+var _tags_by_key: Dictionary = {}
+var _tags_for: Array = []
+
+
+## The tags an entity carries.
+func tags_of(entity_key: String) -> Array:
+	if not is_same(_tags_for, resolved["entities"]):
+		_tags_for = resolved["entities"]
+		_tags_by_key = {}
+
+		for record in _tags_for:
+			_tags_by_key[record["key"]] = record.get("tags", [])
+
+	return _tags_by_key.get(entity_key, [])
+
+
+## The way the ground faces at a place, from the terrain under it, or null.
+func ground_normal(x: float, z: float) -> Variant:
+	for key in terrains.keys():
+		var held = terrains[key]
+		var origin = held["holder"].global_position
+		var there = terrain.height_at(held, origin, x, z)
+
+		if there == null:
+			continue
+
+		var step = 1.5
+		var east = terrain.height_at(held, origin, x + step, z)
+		var west = terrain.height_at(held, origin, x - step, z)
+		var north = terrain.height_at(held, origin, x, z - step)
+		var south = terrain.height_at(held, origin, x, z + step)
+
+		if east == null or west == null or north == null or south == null:
+			return Vector3.UP
+
+		return Vector3(west - east, 2.0 * step, north - south).normalized()
+
+	return null
+
+
 func _rebind(instance: Dictionary) -> AnimationPlayer:
 	var found = sibling(instance["entityKey"], "mesh")
 
 	if found == null or found["object"].get("node") == null:
 		return null
+
+	## A model with no clips has none however often it is looked at.
+	if instance.get("searched") == found["object"]["node"]:
+		return null
+
+	instance["searched"] = found["object"]["node"]
 
 	return find_player(found["object"]["node"])
 
@@ -1019,7 +1585,8 @@ func _update_query(instance: Dictionary) -> void:
 		if mine != null:
 			params.exclude = [mine.get_rid()]
 
-		for result in space.intersect_shape(params, 32):
+		var shaped = space.intersect_shape(params, 32)
+		for result in shaped:
 			var found = _describe_collision(result.get("collider"), origin,
 				wanted)
 
@@ -1046,13 +1613,26 @@ func _update_query(instance: Dictionary) -> void:
 		if own != null:
 			beam.exclude = [own.get_rid()]
 
-		var result = space.intersect_ray(beam)
+		beam.collision_mask = 1
 
-		if not result.is_empty():
+		## What is not wanted is looked through, as a pick that is told what to
+		## pick is.
+		for _try in 8:
+			var result = space.intersect_ray(beam)
+
+			if result.is_empty():
+				break
+
 			var struck = _describe_ray(result, origin, wanted)
 
 			if not struck.is_empty():
 				hits.append(struck)
+				break
+
+			var skip: Array[RID] = []
+			skip.append_array(beam.exclude)
+			skip.append(result["rid"])
+			beam.exclude = skip
 
 	hits.sort_custom(_by_distance)
 
@@ -1069,7 +1649,7 @@ func _owner_of(node) -> Array:
 		var key = current.get_meta("ace_entity", null)
 
 		if key != null:
-			return JSON.parse_string(str(key))
+			return Array(str(key).split("/")) if str(key) != "" else []
 
 		current = current.get_parent()
 
@@ -1083,21 +1663,29 @@ func _wanted_here(path: Array, wanted) -> bool:
 	if path.is_empty():
 		return false
 
-	var key = _doc.path_key(path)
-
-	for record in resolved["entities"]:
-		if record["key"] != key:
-			continue
-
-		for tag in record["tags"]:
-			if tag in wanted:
-				return true
+	for tag in tags_of(_doc.path_key(path)):
+		if tag in wanted:
+			return true
 
 	return false
 
 
+var _owner_cache: Dictionary = {}
+var _owner_frame: int = -1
+
+
 func _describe_ray(result: Dictionary, origin: Vector3, wanted) -> Dictionary:
-	var path = _owner_of(result.get("collider"))
+	if frame % 120 == 0 and _owner_frame != frame:
+		_owner_frame = frame
+		_owner_cache = {}
+
+	var cid = result.get("collider_id", 0)
+	var path
+	if _owner_cache.has(cid):
+		path = _owner_cache[cid]
+	else:
+		path = _owner_of(result.get("collider"))
+		_owner_cache[cid] = path
 
 	if not _wanted_here(path, wanted):
 		return {}
@@ -1114,7 +1702,13 @@ func _describe_ray(result: Dictionary, origin: Vector3, wanted) -> Dictionary:
 
 
 func _describe_collision(collider, origin: Vector3, wanted) -> Dictionary:
-	var path = _owner_of(collider)
+	var cid = collider.get_instance_id() if is_instance_valid(collider) else 0
+	var path
+	if _owner_cache.has(cid):
+		path = _owner_cache[cid]
+	else:
+		path = _owner_of(collider)
+		_owner_cache[cid] = path
 
 	if not _wanted_here(path, wanted):
 		return {}
@@ -1156,9 +1750,11 @@ func _reflect() -> void:
 		var body = bodies.get(record["key"])
 		var driven = body is RigidBody3D and physics_on
 
-		var signature = JSON.stringify([
-			data.get("position"), data.get("rotation"), data.get("scale")
+		## (`enabled` as a word: false and nothing hash alike)
+		var signature = hash([
+			data.get("position"), data.get("rotation"), data.get("scale"), str(data.get("enabled"))
 		])
+		var unchanged = applied.get(record["key"]) == signature and not driven
 
 		if driven:
 			## A simulated entity owns its own pose. An authored transform is a
@@ -1171,10 +1767,14 @@ func _reflect() -> void:
 			else:
 				node.global_transform = body.global_transform
 
-		else:
+		elif not unchanged:
 			_place(node, data)
 
 		applied[record["key"]] = signature
+
+		## Nothing here has moved since the last frame: what was said of it is as true as it was.
+		if unchanged:
+			continue
 
 		node.visible = _ops.truth(data.get("enabled"), true)
 
@@ -1221,7 +1821,7 @@ func _run_scripts(phase: String) -> void:
 		if record["type"] != "script" or record["reserved"] == true:
 			continue
 
-		if record["data"].get("enabled") == false:
+		if record["data"].get("enabled") == false or record["data"].get("helper") == true:
 			continue
 
 		if str(record["data"].get("phase", "update")) != phase:
@@ -1240,21 +1840,10 @@ func _run_scripts(phase: String) -> void:
 
 	ordered.sort_custom(_by_rank)
 
+	var dirty = false
+
 	for entry in ordered:
-		var record = entry["record"]
-		var id = _doc.identity(record)
-
-		## An earlier script may have removed this one; the schedule was fixed
-		## before any of them ran.
-		var current = null
-
-		for candidate in resolved["components"]:
-			if _doc.identity(candidate) == id and candidate["type"] == "script":
-				current = candidate
-				break
-
-		if current == null:
-			continue
+		var current = entry["record"]
 
 		var outcome = _scripts.run(self, current, data)
 
@@ -1266,21 +1855,98 @@ func _run_scripts(phase: String) -> void:
 
 		var output = outcome.get("output")
 
-		if output == null or output == "":
-			continue
+		## A script that has already made its patch as a structure hands it over
+		## as it is; one that answered in text is read.
+		if output is String:
+			if output == "":
+				continue
 
-		var parsed = JSON.parse_string(str(output))
+			output = JSON.parse_string(output)
 
-		if parsed == null:
-			set_state(current, {"error": "output is not valid JSON"})
+			if output == null:
+				set_state(current, {"error": "output is not valid JSON"})
+				continue
+
+		if output == null:
 			continue
 
 		if str(current["data"].get("output", "patch")) == "override":
-			data = parsed
+			data = output
+			dirty = true
 		else:
-			_doc.merge(data, parsed)
+			## Asked before the patch is put in, of the document as it was: a
+			## change that goes into the data of what is there leaves the walk
+			## as true as it was.
+			if _reshapes(output, data):
+				dirty = true
 
+			_doc.merge(data, output)
+
+	## The document is walked again once, after the last script, and not
+	## between each pair of them.
+	if dirty:
 		resolved = _doc.collect(data)
+
+
+## Does a patch change the shape of the document (a package, a component, a
+## field that a package passes down), or only what is in the data of something
+## that is already there?
+func _reshapes(patch, at) -> bool:
+	if not (patch is Dictionary) or not (at is Dictionary):
+		return true
+
+	for key in patch.keys():
+		var value = patch[key]
+
+		if key == "properties":
+			if not (value is Dictionary) or not (at.get("properties") is Dictionary):
+				return true
+
+			for name in value.keys():
+				if name != "meta":
+					return true
+
+				var meta = value["meta"]
+				var held = at["properties"].get("meta")
+
+				if not (meta is Dictionary) or not (held is Dictionary):
+					return true
+
+				for field in meta.keys():
+					if field != "data" or not (meta["data"] is Dictionary) or not (held.get("data") is Dictionary):
+						return true
+
+		elif key == "utilities":
+			if not (value is Dictionary) or not (at.get("utilities") is Dictionary):
+				return true
+
+			for name in value.keys():
+				var utility = value[name]
+				var held = at["utilities"].get(name)
+
+				if not (utility is Dictionary) or not (held is Dictionary) or not (held.get("properties") is Dictionary):
+					return true
+
+				for field in utility.keys():
+					if field != "properties" or not (utility["properties"] is Dictionary):
+						return true
+
+					for part in utility["properties"].keys():
+						if part != "data" or not (utility["properties"]["data"] is Dictionary) or not (held["properties"].get("data") is Dictionary):
+							return true
+
+		elif key == "packages":
+			if not (value is Dictionary) or not (at.get("packages") is Dictionary):
+				return true
+
+			for name in value.keys():
+				if _reshapes(value[name], at["packages"].get(name)):
+					return true
+
+		else:
+			return true
+
+	return false
 
 
 # ------------------------------------------------------------ reserved entity
@@ -1368,7 +2034,8 @@ func _sync(delta: float) -> void:
 
 	## The state is rewritten wholesale each frame; only the authored data is
 	## carried across, so that a scale or a cursor mode a script set persists.
-	data["packages"][_doc.RESERVED] = {
+	var fresh = {
+		"properties": {"meta": {"state": {"references": _refs}}},
 		"utilities": {
 			"time": {"properties": {
 				"tags": ["time", _doc.TAG],
@@ -1402,6 +2069,25 @@ func _sync(delta: float) -> void:
 		},
 		"packages": {"controllers": {"utilities": controllers}}
 	}
+
+	## What is new each frame is the state. The shape is the same unless a
+	## controller has come or gone, and then the document is walked again;
+	## otherwise the state is put in where it is, and nothing needs walking.
+	var signature = ",".join(controllers.keys())
+	var held = data["packages"].get(_doc.RESERVED)
+
+	if held is Dictionary and signature == _engine_signature:
+		held["properties"] = fresh["properties"]
+		held["utilities"]["time"]["properties"]["state"] = fresh["utilities"]["time"]["properties"]["state"]
+		held["utilities"]["display"]["properties"]["state"] = fresh["utilities"]["display"]["properties"]["state"]
+
+		for alias in controllers.keys():
+			held["packages"]["controllers"]["utilities"][alias]["properties"]["state"] = controllers[alias]["properties"]["state"]
+
+	else:
+		data["packages"][_doc.RESERVED] = fresh
+		_engine_signature = signature
+		_walk_again = true
 
 	match str(display_data.get("cursor", "default")):
 		"locked": Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
@@ -1445,6 +2131,13 @@ func _gather_keyboard(controllers: Dictionary) -> void:
 	for name in KEYS.keys():
 		if Input.is_key_pressed(KEYS[name]):
 			digital.append(name)
+
+	## `ACE_KEYS` is `frame:Key,frame:Key`: a key held for three frames, for a test
+	for entry in OS.get_environment("ACE_KEYS").split(",", false):
+		var pair = entry.split(":")
+
+		if pair.size() == 2 and frame >= int(pair[0]) and frame < int(pair[0]) + 3 and not (pair[1] in digital):
+			digital.append(pair[1])
 
 	var previous: Array = _previous_keys.get("keyboard-0", [])
 
