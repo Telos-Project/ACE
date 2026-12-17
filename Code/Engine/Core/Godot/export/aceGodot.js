@@ -564,6 +564,51 @@ const helpersOf = (document) => {
 	return found.map(entry => entry.code);
 };
 
+/*
+
+	Packages named by location (ACE Liberty 2.7) that carry scripts are brought into the
+	document before the scripts are translated, as the runtime would integrate them
+	(APInt 2.1.2): the translation has to see every script, and the helper that goes
+	before them, wherever each was written. A location whose file has no script in it
+	(an island, say) is left for the game to ask for when it is wanted.
+
+*/
+const integrate = (node, folder, trail) => {
+
+	if(node == null || typeof node !== "object")
+		return;
+
+	trail = trail != null ? trail : [];
+
+	if(node.packages != null && typeof node.packages === "object")
+		Object.keys(node.packages).forEach(key => {
+
+			let child = node.packages[key];
+
+			if(typeof child === "string") {
+
+				let file = path.join(folder, child);
+
+				if(trail.indexOf(child) >= 0 || !fs.existsSync(file))
+					return;
+
+				let held = JSON.parse(fs.readFileSync(file, "utf8"));
+
+				if(scriptCounts(held).total === 0)
+					return;
+
+				node.packages[key] = held;
+				child = held;
+
+				integrate(held, folder, trail.concat([file]));
+
+				return;
+			}
+
+			integrate(child, folder, trail);
+		});
+};
+
 const translateScripts = (node, report, path_, helpers) => {
 
 	path_ = path_ != null ? path_ : [];
@@ -708,6 +753,9 @@ const build = async (options, log) => {
 
 	if(typeof document !== "object" || document == null)
 		throw new Error("that document is not an object");
+
+	if(options.translate)
+		integrate(document, path.resolve(options.root != null ? options.root : path.dirname(options.document)));
 
 	if(fs.existsSync(options.output)) {
 

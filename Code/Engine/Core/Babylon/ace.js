@@ -109,13 +109,21 @@
 
 		/*
 
-			Optional resolver for string package references (APInt 2.1.2).
-			Signature: (location) -> Promise<packageObject>. Absent by default;
-			documents using string references without one are reported as errors
-			rather than silently dropped.
+			Resolver for string package references (APInt 2.1.2).
+			Signature: (location) -> Promise<packageObject>. Where the host has
+			`fetch`, the default reads the location as a JSON file, relative to the
+			page; a host may replace it (or, where there is no `fetch`, supply one:
+			documents using string references without a resolver are reported as
+			errors rather than silently dropped).
 
 		*/
-		resolve: null,
+		resolve: typeof fetch === "function" ? location => fetch(location).then(response => {
+
+			if(!response.ok)
+				throw new Error("HTTP " + response.status);
+
+			return response.json();
+		}) : null,
 
 		// ---------------------------------------------------------------- paths
 
@@ -316,6 +324,10 @@
 
 			const walk = (pkg, path, inherited, reserved, inner, parentKey) => {
 
+				/* a package that arrived from a location, and stands in the document as any other does (§2.7): while it does, the location is named */
+				if(context != null && context.located != null && isObject(pkg) && context.located.has(pkg))
+					named.add(context.located.get(pkg));
+
 				if(typeof pkg === "string") {
 
 					named.add(pkg);
@@ -416,6 +428,28 @@
 				Object.keys(
 					isObject(pkg.packages) ? pkg.packages : { }
 				).forEach(key => {
+
+					/*
+
+						A location that has been answered is integrated as the package it
+						stands for (APInt 2.1.2): the document is given a copy of it in the
+						place of the string, and it is a package of the document from then
+						on, seen and patched by scripts as any other. The location is kept
+						beside it, so that it can be let go of when the package is.
+
+					*/
+					if(context != null && typeof pkg.packages[key] === "string" &&
+						isObject(context.references[pkg.packages[key]])) {
+
+						let location = pkg.packages[key];
+						let copy = JSON.parse(JSON.stringify(context.references[location]));
+
+						if(context.located == null)
+							context.located = new WeakMap();
+
+						context.located.set(copy, location);
+						pkg.packages[key] = copy;
+					}
 
 					walk(
 						pkg.packages[key],
@@ -541,6 +575,7 @@
 			if(context.asked != null)
 				delete context.asked[location];
 		},
+
 
 		// ------------------------------------------------------- engine state
 

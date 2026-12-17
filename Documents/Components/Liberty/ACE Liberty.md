@@ -216,7 +216,7 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | substeps | integer | 1 | Physics solver substeps per step |
 | requires | string[] | [] | Required capabilities: "physics", "xr-vr", "xr-ar", "audio", "hands" |
 | physics | string | — | "character" asks for the collision support that `character` components (§2.3.26) need. A document names a capability, never an engine. Where it cannot be supplied, `character.state.available` is false, and the document should move itself as it would without it |
-| boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is where the game's shaders are (§2.8.1): a location of a folder, or `false` for none; by default `Assets/Shaders/`. `fonts` are loaded before the world is made, so that text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts (and, when the world is made, for up to `warm` seconds more, 6 if it is not given, while the shaders of everything that can be drawn are built: otherwise each is built, with everything stopping for as long as it takes, the first time its surface is seen); when `start` (a string) is given, the cover does not go when the world is made: it shows a button with that text, and goes when it is clicked (a page that has not been clicked or pressed cannot play sound, and a world that began without a click would be silent), with `done` (default none) shown in place of `ready` over the button; the status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number, rounded down, such as `42%`) until the world is seen to be ready, then `ready` for good (it does not go back); when absent, the game just starts |
+| boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is where the game's shaders are (§2.8.1): a location of a folder, or `false` for none; by default `assets/resources/shaders/`. `fonts` are loaded before the world is made, so that text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts (and, when the world is made, for up to `warm` seconds more, 6 if it is not given, while the shaders of everything that can be drawn are built: otherwise each is built, with everything stopping for as long as it takes, the first time its surface is seen); when `start` (a string) is given, the cover does not go when the world is made: it shows a button with that text, and goes when it is clicked (a page that has not been clicked or pressed cannot play sound, and a world that began without a click would be silent), with `done` (default none) shown in place of `ready` over the button; the status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number, rounded down, such as `42%`) until the world is seen to be ready, then `ready` for good (it does not go back); when absent, the game just starts |
 | origin | reference[] | — | An entity, named as a path, that the view is measured from. Where the world is far larger than the numbers a display can hold, every entity at the top of the document is drawn at its position *minus* that entity's position, so that whatever is near the viewer is drawn precisely wherever it is. Positions in the document are unchanged, and are kept as full-precision numbers. Absent, nothing is moved |
 
 A document with gravity (the default) has a physics simulation; a document with `gravity: null` has none.
@@ -1703,11 +1703,13 @@ A cube that falls onto a floor, is lit, and can be pushed with the spacebar.
 ## 2.7 - External Packages
 
 A package may be given as a string in place of an object (APInt §2.1.2). The string is a *location*,
-and the package it stands for is not part of the document but is fetched, by a means the host
-chooses, and stands in the document's place for as long as the document names it. This is how a
-world is spread over several documents, with the parts brought in and sent away as they are
-needed: an island is a file; the document says where, and the game plays with the island that
-arrives. The convention below is everything a document and its scripts may rely on; how a location
+and the package it stands for is fetched, by a means the host chooses, and is integrated into the
+document in the string's place (APInt §2.1.2), where it stays for as long as the document names it.
+This is how a world is spread over several documents, with the parts brought in and sent away as
+they are needed: an island is a file; the document says where, and the game plays with the island
+that arrives. It is also how what several games share is kept apart from what is each game's: the
+player, the interface and the scripts that run them may be a file of their own, which each game
+names. The convention below is everything a document and its scripts may rely on; how a location
 is read (a file, a network request, a store of packages) is the host's own.
 
 ### 2.7.1 - Naming and Releasing
@@ -1750,13 +1752,20 @@ and further string packages (these are requested and released in turn, and are r
 along with it). Its aliases are those of the place it stands in, so that two locations
 named in different places may hold the same names without meeting.
 
-A package that arrives does not become part of what the document *holds*, only of what the
-document *means*: scripts that are given the document as a structure see the string, not what it
-stands for, and a patch that goes *into* the place of a string replaces the string. For that
-reason what is to change while a part is in play (taken items, defeated creatures, an opened door)
-belongs in the document itself, in a package that is not external, and what is external is what
-does not change: terrain, scatter, buildings, the places things are put. A part answers to the
-document by what the document says about it, and not by being written to.
+A package that arrives *is* part of the document, from the frame after its state becomes `loaded`:
+in the place of the string there is the package, and scripts that are given the document as a
+structure see it as they see any other, read it and patch it. A patch that goes into it changes
+the document's copy of it, which lasts for as long as the package does, and is not written back
+to the location: the file is what the package is when it arrives, and is not changed by play. For
+the same reason a package that is released, and requested again, is what its file says, and not
+what it was left as. What is to last past a part (taken items, defeated creatures, an opened
+door) belongs in a package that is not named by location, or in the document the player saves.
+
+A path that passes through a package that arrived is a path like any other (APInt §2.1.4): a
+document that names a file `midgard` at the root, and whose file has a package `player`, has
+`midgard.player`, and `player` is the same element, since the aliases of a path need not be
+adjacent.
+
 
 ### 2.7.4 - Timing
 
@@ -1807,7 +1816,7 @@ The kinds are:
 
 ### 2.8.1 - Where They Are
 
-A game that brings shaders keeps them in a folder of its assets, `Assets/Shaders/` (relative to the
+A game that brings shaders keeps them in a folder of its assets, `assets/resources/shaders/` (relative to the
 page, as every location is). In it is a file `index.json`, which lists the *manifests*, one for each
 role the game brings:
 

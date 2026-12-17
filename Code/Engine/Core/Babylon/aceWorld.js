@@ -428,11 +428,11 @@
 	`;
 
 	const DEFAULT_LAYERS = {
-		grass: ["Assets/Textures/grass_diff.jpg", "Assets/Textures/grass_nor.jpg"],
-		dirt: ["Assets/Textures/dirt_diff.jpg", "Assets/Textures/dirt_nor.jpg"],
-		rock: ["Assets/Textures/rock_diff.jpg", "Assets/Textures/rock_nor.jpg"],
-		sand: ["Assets/Textures/sand_diff.jpg", "Assets/Textures/sand_nor.jpg"],
-		snow: ["Assets/Textures/snow_diff.jpg", "Assets/Textures/snow_nor.jpg"]
+		grass: ["assets/resources/textures/grass_diff.jpg", "assets/resources/textures/grass_nor.jpg"],
+		dirt: ["assets/resources/textures/dirt_diff.jpg", "assets/resources/textures/dirt_nor.jpg"],
+		rock: ["assets/resources/textures/rock_diff.jpg", "assets/resources/textures/rock_nor.jpg"],
+		sand: ["assets/resources/textures/sand_diff.jpg", "assets/resources/textures/sand_nor.jpg"],
+		snow: ["assets/resources/textures/snow_diff.jpg", "assets/resources/textures/snow_nor.jpg"]
 	};
 
 	const terrainMaterial = (context, instance, grid) => {
@@ -495,8 +495,8 @@
 			material.setTexture(sampler, result);
 		};
 
-		bind("splat", layers.splat != null ? layers.splat : "Assets/Terrain/splat.png", false);
-		bind("forestMap", layers.forest != null ? layers.forest : "Assets/Terrain/forest.png", false);
+		bind("splat", layers.splat != null ? layers.splat : "assets/resources/terrain/splat.png", false);
+		bind("forestMap", layers.forest != null ? layers.forest : "assets/resources/terrain/forest.png", false);
 
 		Object.keys(DEFAULT_LAYERS).forEach(name => {
 
@@ -4224,8 +4224,8 @@
 				material.setTexture(sampler, texture);
 			};
 
-			bind("normA", layers.a != null ? layers.a : "Assets/Textures/water_nor.png", true);
-			bind("normB", layers.b != null ? layers.b : "Assets/Textures/water_nor2.png", true);
+			bind("normA", layers.a != null ? layers.a : "assets/resources/textures/water_nor.png", true);
+			bind("normB", layers.b != null ? layers.b : "assets/resources/textures/water_nor2.png", true);
 			/*
 
 				The heights are given to the shader as numbers, not as the two
@@ -4275,11 +4275,11 @@
 
 			let object = { disposed: false };
 
-			height("heightMap", terrain.height != null ? terrain.height : "Assets/Terrain/height.png");
+			height("heightMap", terrain.height != null ? terrain.height : "assets/resources/terrain/height.png");
 
 			let second = isObject(data.terrain2) ? data.terrain2 : null;
 
-			height("heightMap2", second != null ? second.height : (terrain.height != null ? terrain.height : "Assets/Terrain/height.png"));
+			height("heightMap2", second != null ? second.height : (terrain.height != null ? terrain.height : "assets/resources/terrain/height.png"));
 
 			let elevation = Array.isArray(terrain.elevation) ? terrain.elevation : [-80, 1500];
 			let extent = terrain.size != null ? terrain.size : 8192;
@@ -4960,7 +4960,7 @@
 			?detail=0.6    pulls the ranges of terrain and scatter in to 60% (a headset does this by itself, to half)
 			?xrscale=0.8   the fraction of a headset's own resolution to draw at (0.7 by itself, on a Quest)
 			?post=0        no final image pass
-			?shaders=off  none of the game's own shaders (Assets/Shaders): the engine's are used
+			?shaders=off  none of the game's own shaders (assets/resources/shaders): the engine's are used
 			?physics=off   no character collision
 	*/
 
@@ -5007,7 +5007,7 @@
 		if(params.get("strict") === "1")
 			ace.strict = true;
 
-		/* where the game's shaders are (ACE Liberty 2.8): beside the page, in `Assets/Shaders/`, unless `boot.shaders` says another place or `false`; `?shaders=off` for none */
+		/* where the game's shaders are (ACE Liberty 2.8): beside the page, in `assets/resources/shaders/`, unless `boot.shaders` says another place or `false`; `?shaders=off` for none */
 		if(boot.shaders === false || typeof boot.shaders === "string" || params.get("shaders") === "off")
 			ace.shaders.folder = params.get("shaders") === "off" || boot.shaders === false ? false :
 				(boot.shaders.endsWith("/") ? boot.shaders : boot.shaders + "/");
@@ -5099,6 +5099,22 @@
 					root.console.warn("Havok did not load: " + error.message);
 				}
 			}
+
+			/* what the document names by location from its start (a package of its own, ACE Liberty 2.7) is waited for: the first frame has it in the document */
+			await new Promise(ready => {
+
+				const wait = () => {
+
+					context.resolved = ace.collect(context, context.data);
+
+					if(Object.keys(context.referenceState || { }).some(location => context.referenceState[location] === "loading"))
+						root.setTimeout(wait, 20);
+					else
+						ready();
+				};
+
+				wait();
+			});
 
 			context.running = true;
 

@@ -173,6 +173,14 @@ func _process(delta: float) -> void:
 		_walk_again = false
 		_references()
 
+	## what the document names by location from its start is had before the first
+	## frame runs (Liberty 2.7): the scripts begin with it in the document
+	if frame == 1:
+		while not _refs_asked.is_empty():
+			_answer_references()
+			resolved = _doc.collect(data)
+			_references()
+
 	_lap("collect")
 
 	_answer_references()

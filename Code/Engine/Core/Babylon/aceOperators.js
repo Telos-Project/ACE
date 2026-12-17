@@ -1502,7 +1502,7 @@
 	/*
 
 		Shaders that the game brings (ACE Liberty 2.8). Each surface or post shader of the engine has a role (`ace.terrain`),
-		and a game may have, in `Assets/Shaders/`, a manifest of the role with a variant of it for this graphics interface;
+		and a game may have, in `assets/resources/shaders/`, a manifest of the role with a variant of it for this graphics interface;
 		the variant is then what draws, and the shader that is in this file is what draws when there is none, or it does not
 		compile. The folder is read, with a request that waits, when the first shader is asked for (before the cover can
 		have gone, and so before anything is shown) and a role is chosen once. `ace.shaders.use(role, names, post)` is given
@@ -1549,7 +1549,7 @@
 
 		const shaders = ace.shaders = {
 
-			folder: "Assets/Shaders/",
+			folder: "assets/resources/shaders/",
 			backends: BACKENDS,
 			reports,
 

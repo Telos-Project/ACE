@@ -152,9 +152,16 @@ func _inherit(parent: Dictionary, own) -> Dictionary:
 var externals: Dictionary = {}
 var named: Dictionary = {}
 
+## The packages that arrived and were integrated into the document in the place
+## of their location (APInt 2.1.2, Liberty 2.7): each is {"package", "location"}.
+## One that is still in the document keeps its location named.
+var located: Array = []
+var _seen: Array = []
+
 
 func collect(doc) -> Dictionary:
 	named = {}
+	_seen = []
 	var components = []
 	var entities = []
 	var errors = []
@@ -174,6 +181,8 @@ func collect(doc) -> Dictionary:
 	for record in entities:
 		record["scene"] = scene.has(record["key"])
 
+	located = _seen
+
 	return {"components": components, "entities": entities, "errors": errors}
 
 
@@ -190,6 +199,12 @@ func _walk(pkg, path: Array, inherited: Dictionary, reserved: bool,
 
 	if not (pkg is Dictionary):
 		return
+
+	for held in located:
+		if is_same(held["package"], pkg):
+			named[held["location"]] = true
+			_seen.append(held)
+			break
 
 	var props = _inherit(inherited, pkg.get("properties"))
 	var meta = {}
@@ -254,6 +269,16 @@ func _walk(pkg, path: Array, inherited: Dictionary, reserved: bool,
 
 	if pkg.get("packages") is Dictionary:
 		for key in pkg["packages"].keys():
+			## A location that has been answered is integrated as the package it
+			## stands for: the document is given a copy of it in the string's
+			## place, and scripts see and patch it as any other.
+			var child = pkg["packages"][key]
+
+			if child is String and externals.get(child) is Dictionary:
+				var copy = externals[child].duplicate(true)
+				located.append({"package": copy, "location": child})
+				pkg["packages"][key] = copy
+
 			_walk(
 				pkg["packages"][key],
 				path + [key],

@@ -4,11 +4,11 @@
 extends RefCounted
 
 const LAYERS = {
-	"grass": ["Assets/Textures/grass_diff.jpg", "Assets/Textures/grass_nor.jpg"],
-	"dirt": ["Assets/Textures/dirt_diff.jpg", "Assets/Textures/dirt_nor.jpg"],
-	"rock": ["Assets/Textures/rock_diff.jpg", "Assets/Textures/rock_nor.jpg"],
-	"sand": ["Assets/Textures/sand_diff.jpg", "Assets/Textures/sand_nor.jpg"],
-	"snow": ["Assets/Textures/snow_diff.jpg", "Assets/Textures/snow_nor.jpg"]
+	"grass": ["assets/resources/textures/grass_diff.jpg", "assets/resources/textures/grass_nor.jpg"],
+	"dirt": ["assets/resources/textures/dirt_diff.jpg", "assets/resources/textures/dirt_nor.jpg"],
+	"rock": ["assets/resources/textures/rock_diff.jpg", "assets/resources/textures/rock_nor.jpg"],
+	"sand": ["assets/resources/textures/sand_diff.jpg", "assets/resources/textures/sand_nor.jpg"],
+	"snow": ["assets/resources/textures/snow_diff.jpg", "assets/resources/textures/snow_nor.jpg"]
 }
 
 var _index_cache: Dictionary = {}
@@ -167,9 +167,9 @@ func _material(runtime, instance: Dictionary, object: Dictionary) -> Material:
 	var layers = data.get("layers") if data.get("layers") is Dictionary else {}
 
 	material.set_shader_parameter("splat", _texture(runtime, object,
-		str(layers.get("splat", "Assets/Terrain/splat.png"))))
+		str(layers.get("splat", "assets/resources/terrain/splat.png"))))
 	material.set_shader_parameter("forestMap", _texture(runtime, object,
-		str(layers.get("forest", "Assets/Terrain/forest.png"))))
+		str(layers.get("forest", "assets/resources/terrain/forest.png"))))
 
 	for name in LAYERS.keys():
 		var given = layers.get(name) if layers.get(name) is Dictionary else {}
