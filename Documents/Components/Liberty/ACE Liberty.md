@@ -1816,7 +1816,7 @@ The kinds are:
 
 ### 2.8.1 - Where They Are
 
-A game that brings shaders keeps them in a folder of its assets, `assets/resources/shaders/` (relative to the
+A game that brings shaders keeps them in a folder of its assets, `assets/content/resources/shaders/` (§2.9; relative to the
 page, as every location is). In it is a file `index.json`, which lists the *manifests*, one for each
 role the game brings:
 
@@ -1965,3 +1965,40 @@ the next choice and say so in `error`.
 A manifest that is wrong in any way (not JSON, a role the host does not know, a variant that names
 no files) is passed over and is an `error` of the component that needed it, never a failure of the
 document.
+
+## 2.9 - Folder Layout
+
+This section is a convention, **optional but encouraged**. Nothing in a document depends on it, and a host does not
+require it; but a game that keeps to it can be understood at a glance, its parts can be taken to another game, and the
+places a host looks in by default (the shaders, §2.8.1; the terrain's and the water's pictures when a document names
+none) are already the right ones. Every location in a document is relative to the page (§2.7), and so to the folder that
+holds the page, which holds:
+
+    game.json                       the document the page opens: always called game.json
+    assets/
+        content/                    what belongs to this game alone
+            data/                   documents: ACE JSON files (the islands that the game brings in, say)
+            resources/              everything else: pictures, sounds, models, fonts, shaders, and the rest
+        templates/                  what a game is built on, and what another game could use as it is
+            <name>/                 one folder to a template, which bears the template's name
+                template.json       the template's document: the package that a game names by location (§2.7)
+                README.md           optional: what the template is, and what a game must provide for it
+                content/            optional: what the template must be kept with, laid out as above
+                    data/
+                    resources/
+
+The points of it:
+
+- **`game.json` is the name of a game's document, and it stands beside `assets/`.** A host that is asked to open a
+  folder opens `game.json` in it.
+- **`content/` is the game's own, and `templates/` is not.** Nothing in `templates/` is specific to one game, and
+  nothing in `content/` is meant to be taken to another.
+- **A template brings what it needs.** A template that points to a sound, a model or a picture keeps the file in its own
+  `content/resources/`, and names it by its full location from the page
+  (`assets/templates/<name>/content/resources/audio/hit.wav`), so that the template's folder can be copied whole into
+  another game's `assets/templates/` and work. A game may point to a file in a template's content, and a template shall
+  not point to a game's.
+- **A template's document is a package** (§2.7): the game names it by its location,
+  `"assets/templates/<name>/template.json"`, as it would any package given as a string.
+- **Folders are free beneath `data/` and `resources/`.** The convention names the first two levels only; how a game
+  sorts its pictures from its sounds is its own affair.

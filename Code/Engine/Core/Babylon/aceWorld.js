@@ -428,11 +428,11 @@
 	`;
 
 	const DEFAULT_LAYERS = {
-		grass: ["assets/resources/textures/grass_diff.jpg", "assets/resources/textures/grass_nor.jpg"],
-		dirt: ["assets/resources/textures/dirt_diff.jpg", "assets/resources/textures/dirt_nor.jpg"],
-		rock: ["assets/resources/textures/rock_diff.jpg", "assets/resources/textures/rock_nor.jpg"],
-		sand: ["assets/resources/textures/sand_diff.jpg", "assets/resources/textures/sand_nor.jpg"],
-		snow: ["assets/resources/textures/snow_diff.jpg", "assets/resources/textures/snow_nor.jpg"]
+		grass: ["assets/content/resources/textures/grass_diff.jpg", "assets/content/resources/textures/grass_nor.jpg"],
+		dirt: ["assets/content/resources/textures/dirt_diff.jpg", "assets/content/resources/textures/dirt_nor.jpg"],
+		rock: ["assets/content/resources/textures/rock_diff.jpg", "assets/content/resources/textures/rock_nor.jpg"],
+		sand: ["assets/content/resources/textures/sand_diff.jpg", "assets/content/resources/textures/sand_nor.jpg"],
+		snow: ["assets/content/resources/textures/snow_diff.jpg", "assets/content/resources/textures/snow_nor.jpg"]
 	};
 
 	const terrainMaterial = (context, instance, grid) => {
@@ -495,8 +495,8 @@
 			material.setTexture(sampler, result);
 		};
 
-		bind("splat", layers.splat != null ? layers.splat : "assets/resources/terrain/splat.png", false);
-		bind("forestMap", layers.forest != null ? layers.forest : "assets/resources/terrain/forest.png", false);
+		bind("splat", layers.splat != null ? layers.splat : "assets/content/resources/terrain/splat.png", false);
+		bind("forestMap", layers.forest != null ? layers.forest : "assets/content/resources/terrain/forest.png", false);
 
 		Object.keys(DEFAULT_LAYERS).forEach(name => {
 
@@ -4224,8 +4224,8 @@
 				material.setTexture(sampler, texture);
 			};
 
-			bind("normA", layers.a != null ? layers.a : "assets/resources/textures/water_nor.png", true);
-			bind("normB", layers.b != null ? layers.b : "assets/resources/textures/water_nor2.png", true);
+			bind("normA", layers.a != null ? layers.a : "assets/content/resources/textures/water_nor.png", true);
+			bind("normB", layers.b != null ? layers.b : "assets/content/resources/textures/water_nor2.png", true);
 			/*
 
 				The heights are given to the shader as numbers, not as the two
@@ -4275,11 +4275,11 @@
 
 			let object = { disposed: false };
 
-			height("heightMap", terrain.height != null ? terrain.height : "assets/resources/terrain/height.png");
+			height("heightMap", terrain.height != null ? terrain.height : "assets/content/resources/terrain/height.png");
 
 			let second = isObject(data.terrain2) ? data.terrain2 : null;
 
-			height("heightMap2", second != null ? second.height : (terrain.height != null ? terrain.height : "assets/resources/terrain/height.png"));
+			height("heightMap2", second != null ? second.height : (terrain.height != null ? terrain.height : "assets/content/resources/terrain/height.png"));
 
 			let elevation = Array.isArray(terrain.elevation) ? terrain.elevation : [-80, 1500];
 			let extent = terrain.size != null ? terrain.size : 8192;
@@ -4960,7 +4960,7 @@
 			?detail=0.6    pulls the ranges of terrain and scatter in to 60% (a headset does this by itself, to half)
 			?xrscale=0.8   the fraction of a headset's own resolution to draw at (0.7 by itself, on a Quest)
 			?post=0        no final image pass
-			?shaders=off  none of the game's own shaders (assets/resources/shaders): the engine's are used
+			?shaders=off  none of the game's own shaders (assets/content/resources/shaders): the engine's are used
 			?physics=off   no character collision
 	*/
 
@@ -5007,7 +5007,7 @@
 		if(params.get("strict") === "1")
 			ace.strict = true;
 
-		/* where the game's shaders are (ACE Liberty 2.8): beside the page, in `assets/resources/shaders/`, unless `boot.shaders` says another place or `false`; `?shaders=off` for none */
+		/* where the game's shaders are (ACE Liberty 2.8): beside the page, in `assets/content/resources/shaders/`, unless `boot.shaders` says another place or `false`; `?shaders=off` for none */
 		if(boot.shaders === false || typeof boot.shaders === "string" || params.get("shaders") === "off")
 			ace.shaders.folder = params.get("shaders") === "off" || boot.shaders === false ? false :
 				(boot.shaders.endsWith("/") ? boot.shaders : boot.shaders + "/");

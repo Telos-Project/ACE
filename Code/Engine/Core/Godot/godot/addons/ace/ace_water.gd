@@ -27,17 +27,17 @@ func create(runtime, instance: Dictionary) -> Dictionary:
 
 	var layers = data.get("layers") if data.get("layers") is Dictionary else {}
 
-	material.set_shader_parameter("normA", _picture(runtime, str(layers.get("a", "assets/resources/textures/water_nor.png"))))
-	material.set_shader_parameter("normB", _picture(runtime, str(layers.get("b", "assets/resources/textures/water_nor2.png"))))
+	material.set_shader_parameter("normA", _picture(runtime, str(layers.get("a", "assets/content/resources/textures/water_nor.png"))))
+	material.set_shader_parameter("normB", _picture(runtime, str(layers.get("b", "assets/content/resources/textures/water_nor2.png"))))
 	material.set_shader_parameter("under", 0.0)
 
 	var terrain = data.get("terrain") if data.get("terrain") is Dictionary else {}
 	var second = data.get("terrain2") if data.get("terrain2") is Dictionary else null
 	var ops = runtime._ops
 
-	_height(runtime, material, "heightMap", str(terrain.get("height", "assets/resources/terrain/height.png")))
+	_height(runtime, material, "heightMap", str(terrain.get("height", "assets/content/resources/terrain/height.png")))
 	_height(runtime, material, "heightMap2", str(second.get("height")) if second != null
-		else str(terrain.get("height", "assets/resources/terrain/height.png")))
+		else str(terrain.get("height", "assets/content/resources/terrain/height.png")))
 
 	var elevation = terrain.get("elevation") if terrain.get("elevation") is Array else [-80, 1500]
 	var extent = float(terrain.get("size", 8192))

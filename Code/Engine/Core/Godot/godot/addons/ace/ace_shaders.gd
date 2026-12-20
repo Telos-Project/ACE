@@ -10,7 +10,7 @@ extends RefCounted
 const BACKEND = "godot"
 const LANGUAGE = "gdshader"
 
-var folder: String = "assets/resources/shaders/"
+var folder: String = "assets/content/resources/shaders/"
 var _roles: Dictionary = {}
 
 
