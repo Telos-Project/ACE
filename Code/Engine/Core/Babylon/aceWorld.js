@@ -1842,7 +1842,7 @@
 		*/
 		let thin = new Set();
 
-		Object.keys(context.instances).forEach(id => {
+		scatterIds(context).forEach(id => {
 
 			let instance = context.instances[id];
 
@@ -1925,6 +1925,25 @@
 
 	/*
 
+		The scatters among the instances, kept as a list until an instance is made or
+		destroyed (`context.instanceVersion`): the queries of a frame (what is solid
+		near a point, what a body strikes) ask for them dozens of times, and a world
+		of tens of thousands of instances cannot be walked, or filtered, each time.
+
+	*/
+	const scatterIds = context => {
+
+		if(context.scatterList == null || context.scatterAt !== (context.instanceVersion || 0)) {
+
+			context.scatterList = Object.keys(context.instances).filter(id => context.instances[id].type === "scatter");
+			context.scatterAt = context.instanceVersion || 0;
+		}
+
+		return context.scatterList;
+	};
+
+	/*
+
 		How high the terrain is at a point, and which way it faces there, read
 		from the height grid itself. A ray that points straight down at the
 		ground is answered from this: testing it against the triangles of the
@@ -1996,7 +2015,7 @@
 
 		let found = [];
 
-		Object.keys(context.instances).forEach(id => {
+		scatterIds(context).forEach(id => {
 
 			let instance = context.instances[id];
 
@@ -2052,7 +2071,7 @@
 
 	ace.adapter.collide = (context, centre, radius, allowed, hits) => {
 
-		Object.keys(context.instances).forEach(id => {
+		scatterIds(context).forEach(id => {
 
 			let instance = context.instances[id];
 

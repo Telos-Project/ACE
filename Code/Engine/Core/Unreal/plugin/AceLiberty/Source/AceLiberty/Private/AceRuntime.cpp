@@ -1,0 +1,473 @@
+// The runtime: it owns the document, runs the scripts, and each frame makes the Unreal scene what the document says (ACE Liberty 2.2.6).
+#include "AceCore.h"
+#include "Engine/World.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Engine.h"
+#include "GameFramework/PlayerController.h"
+#include "GameFramework/WorldSettings.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Components/SceneComponent.h"
+#include "Components/PrimitiveComponent.h"
+#include "EngineUtils.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Misc/CommandLine.h"
+#include "HAL/PlatformFileManager.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogAce, Log, All);
+
+bool UAceSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const { return WorldType == EWorldType::Game || WorldType == EWorldType::PIE; }
+
+bool UAceSubsystem::ShouldCreateSubsystem(UObject* Outer) const
+{
+	FString G;
+	return FParse::Value(FCommandLine::Get(), TEXT("-ace-game="), G) && Super::ShouldCreateSubsystem(Outer);
+}
+
+void UAceSubsystem::OnWorldBeginPlay(UWorld& InWorld)
+{
+	Super::OnWorldBeginPlay(InWorld);
+	FString G;
+	FParse::Value(FCommandLine::Get(), TEXT("-ace-game="), G);
+	FString Store;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-ace-storage="), Store)) StorageDir = Store; else StorageDir = FPaths::ProjectSavedDir();
+
+	// the map that was loaded is not ours: what it lights and draws is let go of
+	for (TActorIterator<AActor> It(&InWorld); It; ++It)
+	{
+		FString C = It->GetClass()->GetName();
+		if (C.Contains(TEXT("Light")) || C.Contains(TEXT("Sky")) || C.Contains(TEXT("Fog")) || C.Contains(TEXT("Cloud")) || C.Contains(TEXT("StaticMesh")) || C.Contains(TEXT("PostProcess")) || C.Contains(TEXT("Atmosphere")))
+			It->Destroy();
+	}
+
+	FActorSpawnParameters P; P.Name = TEXT("AceHolder");
+	Holder = InWorld.SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, P);
+	USceneComponent* HRoot = NewObject<USceneComponent>(Holder, TEXT("Root"));
+	Holder->SetRootComponent(HRoot);
+	HRoot->RegisterComponent();
+	FActorSpawnParameters VP; VP.Name = TEXT("AceView");
+	View = InWorld.SpawnActor<ACameraActor>(ACameraActor::StaticClass(), FTransform::Identity, VP);
+	if (UCameraComponent* Cc = View->GetCameraComponent()) Cc->bConstrainAspectRatio = false;
+	if (APlayerController* Pc = UGameplayStatics::GetPlayerController(&InWorld, 0)) Pc->SetViewTarget(View);
+
+	if (!Load(G)) { UE_LOG(LogAce, Error, TEXT("[ace] cannot load %s"), *G); return; }
+	FString D;
+	if (FParse::Value(FCommandLine::Get(), TEXT("-ace-drive="), D)) AceDriveBegin(*this, D);
+}
+
+void UAceSubsystem::Deinitialize()
+{
+	Js.Reset();
+	Super::Deinitialize();
+}
+
+bool UAceSubsystem::Load(const FString& GamePath)
+{
+	FString Text;
+	if (!FFileHelper::LoadFileToString(Text, *GamePath)) return false;
+	Base = FPaths::GetPath(GamePath);
+	Root = AceJ::Parse(Text);
+	if (!Root.IsValid()) return false;
+	FObj Pk = AceJ::Ensure(Root, TEXT("packages"));
+	Pk->RemoveField(TEXT("engine"));
+	AceMakeOps(Ops);
+	Ops.Sort([](const TSharedPtr<FAceOp>& A, const TSharedPtr<FAceOp>& B) { return A->Order() < B->Order(); });
+	Js = MakeUnique<FAceScripts>(*this);
+	bLoaded = true;
+	return true;
+}
+
+FString UAceSubsystem::Resolve(const FString& L) const
+{
+	if (L.StartsWith(TEXT("http://")) || L.StartsWith(TEXT("https://")) || !FPaths::IsRelative(L)) return L;
+	return FPaths::ConvertRelativePathToFull(Base, L);
+}
+
+void UAceSubsystem::Fail(FAceRec* R, const FString& Hook, const FString& Msg)
+{
+	FString M = (R ? R->Type + TEXT(" ") + R->Key : FString(TEXT("runtime"))) + TEXT(" ") + Hook + TEXT(": ") + Msg;
+	if (Errors.Num() < 20) Errors.Add(M);
+	if (R && R->State.IsValid()) R->State->SetStringField(TEXT("error"), Msg);
+	static TSet<FString> Logged;
+	bool bNew = false; Logged.Add((R ? R->Key : FString()) + Hook, &bNew);
+	if (bNew) UE_LOG(LogAce, Error, TEXT("[ace] %s"), *M);
+}
+
+void UAceSubsystem::Mark(const FString& K)
+{
+	double T = FPlatformTime::Seconds();
+	double& V = Prof.FindOrAdd(K);
+	V += (T - MarkT) * 1000.0;
+	MarkT = T;
+}
+
+// ---------------------------------------------------------------- the frame
+
+void UAceSubsystem::Tick(float DeltaTime)
+{
+	if (!bLoaded || !Holder) return;
+	OldEnts.Reset(); OldRecs.Reset();
+	Delta = FMath::Clamp((double)DeltaTime, 0.0005, 0.1);
+	MarkT = FPlatformTime::Seconds();
+	Frame++;
+	Elapsed += Delta;
+	Errors.Reset();
+	{ TFunction<void()> F; while (Late.Dequeue(F)) F(); }
+	ReadKeys();
+	WriteReserved(Delta); Mark(TEXT("reserved"));
+	Collect(); Mark(TEXT("collect"));
+	if (Frame == 1) Js->Run(TEXT("start"));
+	Js->Run(TEXT("update")); Mark(TEXT("script"));
+	Collect(); Mark(TEXT("collect"));
+	Reconcile(); Mark(TEXT("reconcile"));
+	for (FAceEnt* E : Ents) WriteEntityState(E);
+	for (TSharedPtr<FAceOp>& Op : Ops)
+		for (FAceRec* R : Recs)
+			if (R->Type == Op->Type())
+			{
+				FAceInst* I = Insts.Find(R->Key);
+				if (I) Op->Update(*this, *R, *I);
+			}
+	Mark(TEXT("ops"));
+	UpdateView();
+	for (FAceEnt* E : Ents) WriteEntityState(E);
+	Simulate(Delta); Mark(TEXT("simulate"));
+	AceDriveTick(*this);
+}
+
+void UAceSubsystem::Simulate(double Dt)
+{
+	Spent = FMath::Min(Spent + Dt, Step * 4);
+	bool bAgain = false;
+	while (Spent >= Step - 1e-9)
+	{
+		Spent -= Step;
+		Js->Run(TEXT("step"), bAgain); bAgain = true;
+	}
+}
+
+// ---------------------------------------------------------------- the reserved entity
+
+static FKey KeyOf(const FString& Name)
+{
+	if (Name.StartsWith(TEXT("Key")) && Name.Len() == 4) return FKey(FName(*Name.Right(1)));
+	if (Name.StartsWith(TEXT("Digit")))
+	{
+		static const TCHAR* W[] = { TEXT("Zero"), TEXT("One"), TEXT("Two"), TEXT("Three"), TEXT("Four"), TEXT("Five"), TEXT("Six"), TEXT("Seven"), TEXT("Eight"), TEXT("Nine") };
+		int D = FCString::Atoi(*Name.Right(1));
+		return FKey(FName(W[FMath::Clamp(D, 0, 9)]));
+	}
+	if (Name == TEXT("Space")) return EKeys::SpaceBar;
+	if (Name == TEXT("Tab")) return EKeys::Tab;
+	if (Name == TEXT("Enter")) return EKeys::Enter;
+	if (Name == TEXT("Escape")) return EKeys::Escape;
+	if (Name == TEXT("ShiftLeft")) return EKeys::LeftShift;
+	if (Name == TEXT("ShiftRight")) return EKeys::RightShift;
+	if (Name == TEXT("ControlLeft")) return EKeys::LeftControl;
+	if (Name == TEXT("ArrowLeft")) return EKeys::Left;
+	if (Name == TEXT("ArrowRight")) return EKeys::Right;
+	if (Name == TEXT("ArrowUp")) return EKeys::Up;
+	if (Name == TEXT("ArrowDown")) return EKeys::Down;
+	return EKeys::Invalid;
+}
+
+void UAceSubsystem::ReadKeys()
+{
+	TSet<FString> Before = KeysDown;
+	KeysDown.Reset();
+	APlayerController* Pc = UGameplayStatics::GetPlayerController(GetWorld(), 0);
+	static TArray<FString> Names;
+	if (Names.Num() == 0)
+	{
+		for (TCHAR C = 'A'; C <= 'Z'; C++) Names.Add(FString::Printf(TEXT("Key%c"), C));
+		for (int D = 0; D <= 9; D++) Names.Add(FString::Printf(TEXT("Digit%d"), D));
+		Names.Append({ TEXT("Space"), TEXT("Tab"), TEXT("Enter"), TEXT("Escape"), TEXT("ShiftLeft"), TEXT("ShiftRight"), TEXT("ControlLeft"), TEXT("ArrowLeft"), TEXT("ArrowRight"), TEXT("ArrowUp"), TEXT("ArrowDown") });
+	}
+	if (Pc) for (const FString& N : Names) { FKey K = KeyOf(N); if (K.IsValid() && Pc->IsInputKeyDown(K)) KeysDown.Add(N); }
+	for (const FString& V : Virtual) KeysDown.Add(V);
+	KeysPressed.Reset(); KeysReleased.Reset();
+	for (const FString& K : KeysDown) if (!Before.Contains(K)) KeysPressed.Add(K);
+	for (const FString& K : Before) if (!KeysDown.Contains(K)) KeysReleased.Add(K);
+}
+
+void UAceSubsystem::WriteReserved(double Dt)
+{
+	FObj Pk = AceJ::Ensure(Root, TEXT("packages"));
+	FObj Eng = AceJ::Ensure(Pk, TEXT("engine"));
+	FObj Meta = AceJ::Ensure(AceJ::Ensure(Eng, TEXT("properties")), TEXT("meta"));
+	FObj St = AceJ::Ensure(Meta, TEXT("state"));
+	FObj RefObj = MakeShared<FJsonObject>();
+	for (const auto& KV : Refs) RefObj->SetStringField(KV.Key, KV.Value);
+	St->SetObjectField(TEXT("references"), RefObj);
+	FObj Uts = AceJ::Ensure(Eng, TEXT("utilities"));
+	FObj TimeData = AceJ::Obj(AceJ::Obj(AceJ::Obj(Uts, TEXT("time")), TEXT("properties")), TEXT("data"));
+	double Scale = AceJ::Num(TimeData, TEXT("scale"), 1.0);
+	FObj Time = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Uts, TEXT("time")), TEXT("properties")), TEXT("state"));
+	Time->SetNumberField(TEXT("delta"), Dt * Scale); Time->SetNumberField(TEXT("elapsed"), Elapsed); Time->SetNumberField(TEXT("frame"), Frame); Time->SetNumberField(TEXT("step"), Step); Time->SetNumberField(TEXT("scale"), Scale);
+	FObj Disp = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Uts, TEXT("display")), TEXT("properties")), TEXT("state"));
+	FVector2D Size(1280, 720);
+	if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Size);
+	if (Size.X < 1 || Size.Y < 1) Size = FVector2D(1280, 720);
+	Disp->SetField(TEXT("size"), AceJ::Arr({ Size.X, Size.Y })); Disp->SetNumberField(TEXT("aspect"), Size.X / Size.Y); Disp->SetNumberField(TEXT("pixelRatio"), 1.0);
+	Disp->SetBoolField(TEXT("gesture"), true); Disp->SetBoolField(TEXT("fullscreen"), false);
+	FObj Cu = AceJ::Ensure(AceJ::Ensure(Eng, TEXT("packages")), TEXT("controllers"));
+	FObj Cut = AceJ::Ensure(Cu, TEXT("utilities"));
+	FObj Kb = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Cut, TEXT("keyboard-0")), TEXT("properties")), TEXT("state"));
+	Kb->SetStringField(TEXT("kind"), TEXT("keyboard"));
+	Kb->SetField(TEXT("digital"), AceJ::StrArr(KeysDown.Array())); Kb->SetField(TEXT("pressed"), AceJ::StrArr(KeysPressed.Array())); Kb->SetField(TEXT("released"), AceJ::StrArr(KeysReleased.Array()));
+	Kb->SetObjectField(TEXT("analog"), MakeShared<FJsonObject>());
+	FObj Pd = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Cut, TEXT("pointer-0")), TEXT("properties")), TEXT("state"));
+	AceJ::Ensure(AceJ::Obj(Cut, TEXT("pointer-0")), TEXT("properties"));
+	Pd->SetStringField(TEXT("kind"), TEXT("pointer"));
+	float Mx = 0, My = 0;
+	APlayerController* Pc = UGameplayStatics::GetPlayerController(GetWorld(), 0);
+	TArray<FString> Digital;
+	if (Pc) { Pc->GetMousePosition(Mx, My); if (Pc->IsInputKeyDown(EKeys::LeftMouseButton)) Digital.Add(TEXT("button0")); if (Pc->IsInputKeyDown(EKeys::RightMouseButton)) Digital.Add(TEXT("button2")); }
+	Pd->SetField(TEXT("digital"), AceJ::StrArr(Digital)); Pd->SetField(TEXT("pressed"), AceJ::StrArr({})); Pd->SetField(TEXT("released"), AceJ::StrArr({}));
+	FObj An = MakeShared<FJsonObject>();
+	An->SetNumberField(TEXT("x"), Mx / Size.X); An->SetNumberField(TEXT("y"), 1.0 - My / Size.Y); An->SetNumberField(TEXT("dx"), 0); An->SetNumberField(TEXT("dy"), 0);
+	Pd->SetObjectField(TEXT("analog"), An);
+}
+
+// ---------------------------------------------------------------- the document, as entities and components
+
+void UAceSubsystem::Collect()
+{
+	for (auto& E : EntStore) OldEnts.Add(MoveTemp(E));
+	for (auto& R : RecStore) OldRecs.Add(MoveTemp(R));
+	EntStore.Reset(); RecStore.Reset();
+	Recs.Reset(); Ents.Reset(); RecByKey.Reset(); EntByKey.Reset();
+	FObj Pk = AceJ::Obj(Root, TEXT("packages"));
+	TArray<FString> Top = AceJ::Keys(Pk);
+	for (const FString& K : Top) if (K != TEXT("engine")) Walk(Pk, K, TArray<FString>(), nullptr);
+}
+
+bool UAceSubsystem::Walk(const FObj& ParentPkgs, const FString& Key, TArray<FString> BasePath, FAceEnt* Parent)
+{
+	FVal V = ParentPkgs->TryGetField(Key);
+	if (!V.IsValid()) return false;
+	TArray<FString> Path = BasePath; Path.Add(Key);
+	if (V->Type == EJson::String) { Locate(V->AsString(), Key, ParentPkgs); return false; }
+	if (V->Type != EJson::Object) return false;
+	FObj Pkg = V->AsObject();
+	EntStore.Add(MakeUnique<FAceEnt>());
+	FAceEnt* E = EntStore.Last().Get();
+	E->Key = FString::Join(Path, TEXT(".")); E->Path = Path; E->Pkg = Pkg; E->Parent = Parent;
+	FObj Meta = AceJ::Ensure(AceJ::Ensure(Pkg, TEXT("properties")), TEXT("meta"));
+	E->Data = AceJ::Ensure(Meta, TEXT("data")); E->State = AceJ::Ensure(Meta, TEXT("state"));
+	for (const FString& T : AceJ::StrList(AceJ::Get(Meta, TEXT("tags")))) E->Tags.Add(T);
+	Ents.Add(E); EntByKey.Add(E->Key, E);
+	FObj Uts = AceJ::Obj(Pkg, TEXT("utilities"));
+	if (Uts.IsValid())
+		for (const auto& KV : Uts->Values)
+		{
+			const FString KName(*KV.Key);
+			if (!KV.Value.IsValid() || KV.Value->Type != EJson::Object) continue;
+			FObj Node = KV.Value->AsObject();
+			FObj Props = AceJ::Ensure(Node, TEXT("properties"));
+			TArray<FString> Tags = AceJ::StrList(AceJ::Get(Props, TEXT("tags")));
+			if (!Tags.Contains(TEXT("telos-ace"))) continue;
+			FString Type;
+			for (const FString& T : Tags) if (T != TEXT("telos-ace")) { Type = T; break; }
+			if (Type.IsEmpty()) continue;
+			RecStore.Add(MakeUnique<FAceRec>());
+			FAceRec* R = RecStore.Last().Get();
+			R->Key = E->Key + TEXT(".") + KName; R->Type = Type; R->Name = KName; R->Ent = E; R->Node = Node; R->Props = Props;
+			R->Data = AceJ::Ensure(Props, TEXT("data")); R->State = AceJ::Ensure(Props, TEXT("state"));
+			R->Source = AceJ::Get(Node, TEXT("source")); R->Content = AceJ::Get(Node, TEXT("content"));
+			E->Comps.Add(R); Recs.Add(R); RecByKey.Add(R->Key, R);
+		}
+	FObj Kids = AceJ::Obj(Pkg, TEXT("packages"));
+	if (Kids.IsValid())
+	{
+		TArray<FString> Ks = AceJ::Keys(Kids);
+		for (const FString& K : Ks) Walk(Kids, K, Path, E);
+	}
+	return true;
+}
+
+void UAceSubsystem::Locate(const FString& Location, const FString& Key, const FObj& Into)
+{
+	FString* S = Refs.Find(Location);
+	if (!S)
+	{
+		Refs.Add(Location, TEXT("loading"));
+		FString Text;
+		FObj Parsed;
+		if (FFileHelper::LoadFileToString(Text, *Resolve(Location))) Parsed = AceJ::Parse(Text);
+		if (Parsed.IsValid()) { Into->SetObjectField(Key, Parsed); Refs[Location] = TEXT("loaded"); }
+		else Refs[Location] = TEXT("failed");
+		return;
+	}
+	if (*S == TEXT("loaded")) Refs.Remove(Location);   // named again after it was let go of: it is loaded again
+}
+
+// ---------------------------------------------------------------- entities and components that are made, changed and let go of
+
+void UAceSubsystem::Reconcile()
+{
+	for (auto& KV : Insts) KV.Value.Seen = false;
+	TSet<FString> SeenEnt;
+	for (FAceEnt* E : Ents) { SeenEnt.Add(E->Key); Entity(E); }
+	for (TSharedPtr<FAceOp>& Op : Ops)
+		for (FAceRec* R : Recs)
+		{
+			if (R->Type != Op->Type()) continue;
+			FString Sig = AceJ::Write(R->Data);
+			FString SrcSig = AceJ::Write(R->Source);
+			FAceInst* I = Insts.Find(R->Key);
+			if (!I)
+			{
+				I = &Insts.Add(R->Key);
+				I->Rec = R; I->Op = Op.Get(); I->Sig = Sig; I->SourceSig = SrcSig; I->ContentRef = R->Content;
+				Op->Create(*this, *R, *I);
+			}
+			else if (I->Sig != Sig || I->ContentRef != R->Content || I->SourceSig != SrcSig)
+			{
+				I->Rec = R; I->Sig = Sig; I->SourceSig = SrcSig; I->ContentRef = R->Content;
+				Op->Change(*this, *R, *I);
+			}
+			I->Rec = R;
+			I->Seen = true;
+		}
+	TArray<FString> Gone;
+	for (auto& KV : Insts) if (!KV.Value.Seen) Gone.Add(KV.Key);
+	for (const FString& K : Gone) { FAceInst& I = Insts[K]; I.Op->Destroy(*this, I); Insts.Remove(K); }
+	TArray<FString> GoneNodes;
+	for (auto& KV : Nodes) if (!SeenEnt.Contains(KV.Key)) GoneNodes.Add(KV.Key);
+	for (const FString& K : GoneNodes)
+	{
+		if (USceneComponent* N = Nodes[K]) N->DestroyComponent();
+		Nodes.Remove(K); LastTf.Remove(K); Dynamic.Remove(K);
+	}
+}
+
+bool UAceSubsystem::EntOn(const FAceEnt* E) const
+{
+	for (const FAceEnt* A = E; A; A = A->Parent) if (!AceJ::Bool(A->Data, TEXT("enabled"), true)) return false;
+	return true;
+}
+
+USceneComponent* UAceSubsystem::NodeOf(const FAceEnt* E) const { const TObjectPtr<USceneComponent>* N = Nodes.Find(E->Key); return N ? N->Get() : nullptr; }
+
+FAceInst* UAceSubsystem::InstOf(const FAceRec* R) { return R ? Insts.Find(R->Key) : nullptr; }
+
+FAceEnt* UAceSubsystem::EntityByPath(const FVal& Path) const
+{
+	FString K;
+	if (Path.IsValid() && Path->Type == EJson::String) K = Path->AsString();
+	else if (Path.IsValid() && Path->Type == EJson::Array) K = FString::Join(AceJ::StrList(Path), TEXT("."));
+	FAceEnt* const* E = EntByKey.Find(K);
+	return E ? *E : nullptr;
+}
+
+FAceEnt* UAceSubsystem::EntityOfComponent(const UPrimitiveComponent* C) const
+{
+	for (const USceneComponent* S = C; S; S = S->GetAttachParent())
+		for (const FName& T : S->ComponentTags)
+		{
+			FString Ts = T.ToString();
+			if (Ts.StartsWith(TEXT("ace:"))) { FAceEnt* const* E = EntByKey.Find(Ts.Mid(4)); return E ? *E : nullptr; }
+		}
+	return nullptr;
+}
+
+void UAceSubsystem::Entity(FAceEnt* E)
+{
+	USceneComponent* N = NodeOf(E);
+	bool bMade = false;
+	if (!N)
+	{
+		N = NewObject<USceneComponent>(Holder);
+		N->SetMobility(EComponentMobility::Movable);
+		N->ComponentTags.Add(*(TEXT("ace:") + E->Key));
+		USceneComponent* Par = E->Parent ? NodeOf(E->Parent) : nullptr;
+		N->SetupAttachment(Par ? Par : Holder->GetRootComponent());
+		N->RegisterComponent();
+		Nodes.Add(E->Key, N);
+		bMade = true;
+	}
+	FString Space = AceJ::Str(E->Data, TEXT("space"), TEXT("parent"));
+	FString Tf = AceJ::Write(AceJ::Get(E->Data, TEXT("position"))) + AceJ::Write(AceJ::Get(E->Data, TEXT("rotation"))) + AceJ::Write(AceJ::Get(E->Data, TEXT("scale"))) + Space;
+	FString* Old = LastTf.Find(E->Key);
+	bool bChanged = bMade || !Old || *Old != Tf;
+	bool bDynamic = Dynamic.Contains(E->Key) && Dynamic[E->Key].IsValid();
+	if (Space == TEXT("camera") || Space == TEXT("screen")) { if (bChanged || true) PlaceInView(E, N, Space); LastTf.Add(E->Key, Tf); return; }
+	if (bChanged)
+	{
+		LastTf.Add(E->Key, Tf);
+		FVector Pos = AceCv::P(AceJ::Vec3(E->Data, TEXT("position"), FVector::ZeroVector));
+		FQuat Rot = AceCv::Rot(AceJ::Get(E->Data, TEXT("rotation")));
+		FVector Sc(1, 1, 1);
+		FVal Sv = AceJ::Get(E->Data, TEXT("scale"));
+		double A[3];
+		if (Sv.IsValid() && Sv->Type == EJson::Number) Sc = FVector(Sv->AsNumber()); else if (AceJ::Vec(Sv, 3, A)) Sc = AceCv::Sc(FVector(A[0], A[1], A[2]));
+		if (!bDynamic || bMade)
+		{
+			if (Space == TEXT("world")) N->SetWorldLocationAndRotation(Pos, Rot); else N->SetRelativeLocationAndRotation(Pos, Rot);
+			N->SetRelativeScale3D(Sc);
+		}
+		else
+		{
+			// a simulated body: writing the pose is a teleport that keeps the velocity (2.2.2); the value is used and cleared (2.2.4)
+			UPrimitiveComponent* Prim = Dynamic[E->Key].Get();
+			FTransform Local(Rot, Pos);
+			FTransform World = Space == TEXT("world") || !N->GetAttachParent() ? Local : Local * N->GetAttachParent()->GetComponentTransform();
+			if (!AceJ::HasVec(E->Data, TEXT("position"))) World.SetLocation(Prim->GetComponentLocation());
+			Prim->SetWorldLocationAndRotation(World.GetLocation(), World.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+			N->SetWorldLocationAndRotation(World.GetLocation(), World.GetRotation());
+		}
+	}
+	bool bOn = EntOn(E);
+	if (!E->Pkg.IsValid()) return;
+	N->SetVisibility(bOn, false);
+}
+
+void UAceSubsystem::PlaceInView(FAceEnt* E, USceneComponent* N, const FString& Space)
+{
+	UCameraComponent* Cam = MainCamera.Get();
+	if (!Cam || !View) return;
+	USceneComponent* VR = View->GetRootComponent();
+	if (N->GetAttachParent() != VR) N->AttachToComponent(VR, FAttachmentTransformRules::KeepRelativeTransform);
+	FVector P = AceJ::Vec3(E->Data, TEXT("position"), FVector::ZeroVector);
+	FVector L;
+	if (Space == TEXT("camera")) L = AceCv::P(P);
+	else
+	{
+		double Fov = View->GetCameraComponent()->FieldOfView * PI / 180.0;
+		double H = 2 * FMath::Tan(Fov / 2), W = H * View->GetCameraComponent()->AspectRatio;
+		L = AceCv::P(FVector((P.X - 0.5) * W, (P.Y - 0.5) * H, -1.0));
+	}
+	N->SetRelativeLocationAndRotation(L, AceCv::Rot(AceJ::Get(E->Data, TEXT("rotation"))));
+	FVector Sc(1, 1, 1); FVal Sv = AceJ::Get(E->Data, TEXT("scale")); double A[3];
+	if (Sv.IsValid() && Sv->Type == EJson::Number) Sc = FVector(Sv->AsNumber()); else if (AceJ::Vec(Sv, 3, A)) Sc = AceCv::Sc(FVector(A[0], A[1], A[2]));
+	N->SetRelativeScale3D(Sc);
+	N->SetVisibility(EntOn(E), false);
+}
+
+void UAceSubsystem::WriteEntityState(FAceEnt* E)
+{
+	USceneComponent* N = NodeOf(E);
+	if (!N) return;
+	FTransform T = N->GetComponentTransform();
+	FVector P = AceCv::PInv(T.GetLocation());
+	double Q[4]; AceCv::QOut(T.GetRotation(), Q);
+	FVector S = T.GetScale3D();
+	E->State->SetField(TEXT("position"), AceJ::Arr3(P));
+	E->State->SetField(TEXT("rotation"), AceJ::Arr({ Q[0], Q[1], Q[2], Q[3] }));
+	E->State->SetField(TEXT("scale"), AceJ::Arr({ S.Y, S.Z, S.X }));
+}
+
+void UAceSubsystem::UpdateView()
+{
+	UCameraComponent* Cam = MainCamera.Get();
+	if (!Cam || !View) return;
+	UCameraComponent* Vc = View->GetCameraComponent();
+	// the view is the first camera, by order, of those that are switched on
+	View->SetActorLocationAndRotation(Cam->GetComponentLocation(), Cam->GetComponentRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+	Vc->SetFieldOfView(Cam->FieldOfView);
+	Vc->SetProjectionMode(Cam->ProjectionMode);
+	Vc->SetOrthoWidth(Cam->OrthoWidth);
+}

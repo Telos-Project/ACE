@@ -33,6 +33,7 @@ const path = require("path");
 const https = require("https");
 const http = require("http");
 
+require("./deps.js").ensureDeps();
 const { translate, Unsupported } = require("./jsToGd.js");
 
 const RUNTIME = path.join(__dirname, "..", "godot", "addons", "ace");

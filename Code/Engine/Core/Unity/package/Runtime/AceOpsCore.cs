@@ -1,0 +1,589 @@
+// ACE Liberty on Unity: world, camera, light, mesh, material, texture and text (2.3.1 to 2.3.7).
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Video;
+
+namespace Ace
+{
+	public static class Operators
+	{
+		public static List<Op> All()
+		{
+			return new List<Op> {
+				new WorldOp(), new TextureOp(), new MaterialOp(), new MeshOp(), new TextOp(), new CameraOp(), new LightOp(),
+				new ColliderOp(), new BodyOp(), new JointOp(), new CharacterOp(), new ObstacleOp(), new QueryOp(),
+				new AudioOp(), new ParticlesOp(), new TerrainOp(), new StarOp(), new PlanetOp(), new StarfieldOp(),
+				new HttpOp(), new StorageOp(), new CommandOp(), new SocketOp(), new SpeechOp(), new UnsupportedOp("water"), new UnsupportedOp("clouds"),
+				new UnsupportedOp("scatter"), new UnsupportedOp("animation")
+			};
+		}
+	}
+
+	/// <summary>A component this adapter does not yet make: it says so in its state, and does nothing.</summary>
+	public class UnsupportedOp : Op
+	{
+		readonly string type;
+		public UnsupportedOp(string t) { type = t; }
+		public override string Type { get { return type; } }
+		public override object Create(Rt rt, Rec r) { r.Set("loaded", false); r.Set("error", "unsupported by this adapter"); return null; }
+		public override void Change(Rt rt, Rec r, Inst i) { }
+	}
+
+	// ============================================================ textures and the pictures a material shows
+
+	public static class Tex
+	{
+		static readonly Dictionary<string, Texture2D> cache = new Dictionary<string, Texture2D>();
+		public static readonly Dictionary<string, Texture> Made = new Dictionary<string, Texture>();
+
+		public static bool IsVideo(string s)
+		{
+			s = s.ToLowerInvariant();
+			return s.EndsWith(".mp4") || s.EndsWith(".webm") || s.EndsWith(".ogv") || s.EndsWith(".m4v");
+		}
+
+		public static Texture2D File(Rt rt, string location, bool nearest, bool normal = false)
+		{
+			string k = location + (nearest ? "#n" : "");
+			Texture2D t;
+			if (cache.TryGetValue(k, out t)) return t;
+			string path = rt.Resolve(location);
+			if (!System.IO.File.Exists(path)) { cache[k] = null; return null; }
+			t = new Texture2D(2, 2, TextureFormat.RGBA32, !nearest, normal);
+			t.LoadImage(System.IO.File.ReadAllBytes(path));
+			t.wrapMode = nearest ? TextureWrapMode.Clamp : TextureWrapMode.Repeat;
+			t.filterMode = nearest ? FilterMode.Point : FilterMode.Trilinear;
+			cache[k] = t;
+			return t;
+		}
+	}
+
+	public class TextureOp : Op
+	{
+		public override string Type { get { return "texture"; } }
+		public override int Order { get { return -20; } }
+		public override object Create(Rt rt, Rec r)
+		{
+			Texture made = null;
+			if (r.Bool("cube", false))
+			{
+				var faces = J.StrList(J.Get(r.Data, "faces"));
+				var src = r.Sources();
+				Cubemap cm = null;
+				if (src.Count > 0 && faces.Count == 6)
+				{
+					for (int f = 0; f < 6; f++)
+					{
+						var t = Tex.File(rt, src[0] + faces[f], false);
+						if (t == null) continue;
+						if (cm == null) cm = new Cubemap(t.width, TextureFormat.RGBA32, true);
+						cm.SetPixels(t.GetPixels(), (CubemapFace)new[] { 0, 2, 4, 1, 3, 5 }[f]);
+					}
+					if (cm != null) cm.Apply();
+				}
+				made = cm;
+			}
+			else if (r.Content is List<object> px)
+			{
+				var size = J.Vec(J.Get(r.Data, "size"), 2) ?? new double[] { 1, 1 };
+				int w = (int)size[0], h = (int)size[1];
+				var t = new Texture2D(w, h, TextureFormat.RGBA32, false);
+				var c = new Color32[w * h];
+				for (int i = 0; i < c.Length && i * 4 + 3 < px.Count; i++) c[i] = new Color32((byte)(double)px[i * 4], (byte)(double)px[i * 4 + 1], (byte)(double)px[i * 4 + 2], (byte)(double)px[i * 4 + 3]);
+				t.SetPixels32(c); t.Apply();
+				if (r.Str("filter", "linear") == "nearest") t.filterMode = FilterMode.Point;
+				made = t;
+			}
+			else
+			{
+				foreach (var s in r.Sources()) { made = Tex.File(rt, s, r.Str("filter", "linear") == "nearest"); if (made != null) { r.Set("source", s); break; } }
+			}
+			if (made != null) Tex.Made[r.Key] = made;
+			r.Set("loaded", made != null);
+			if (made != null) r.Set("size", J.Arr(made.width, made.height)); else r.Set("error", "no texture");
+			return made;
+		}
+		public override void Destroy(Rt rt, Inst i) { Tex.Made.Remove(i.Rec.Key); }
+	}
+
+	// ============================================================ the world
+
+	public class WorldOp : Op
+	{
+		public override string Type { get { return "world"; } }
+		public override int Order { get { return -100; } }
+		public override object Create(Rt rt, Rec r) { Apply(rt, r); return null; }
+		public override void Change(Rt rt, Rec r, Inst i) { Apply(rt, r); }
+		void Apply(Rt rt, Rec r)
+		{
+			var g = J.Vec3(r.Data, "gravity", new double[] { 0, -9.81, 0 });
+			Physics.gravity = r.Data.ContainsKey("gravity") && r.Data["gravity"] == null ? Vector3.zero : Cv.P(g);
+			double step = r.Num("step", 1.0 / 60);
+			rt.Step = step;
+			var amb = J.Vec3(r.Data, "ambient", null);
+			if (amb != null) { RenderSettings.ambientMode = AmbientMode.Flat; RenderSettings.ambientLight = new Color((float)amb[0], (float)amb[1], (float)amb[2]); }
+			var fog = J.Obj(r.Data, "fog");
+			RenderSettings.fog = fog != null;
+			if (fog != null)
+			{
+				RenderSettings.fogMode = FogMode.ExponentialSquared;
+				RenderSettings.fogColor = Cv.C(J.Get(fog, "color"), Color.gray);
+				RenderSettings.fogDensity = (float)J.Num(fog, "density", 0.001);
+			}
+			var caps = new List<object> { "audio", "physics" };
+			r.Set("capabilities", caps);
+			var need = J.StrList(J.Get(r.Data, "requires"));
+			foreach (var n in need) if (!caps.Contains(n)) rt.Errors.Add("unmet capability " + n);
+			r.Set("ready", rt.Frame >= 2);
+		}
+		public override void Update(Rt rt, Rec r, Inst i) { if (rt.Frame >= 3) r.Set("ready", true); }
+	}
+
+	// ============================================================ the mesh, and the material it wears
+
+	public class MeshObj
+	{
+		public GameObject Go;
+		public MeshRenderer R;
+		public MeshFilter F;
+		public Mesh M;
+		public string GeomSig;
+		public Material Mat;
+		public string Billboard = "none";
+		public string Shape;
+		public double Opacity = 1;
+	}
+
+	public class MeshOp : Op
+	{
+		public override string Type { get { return "mesh"; } }
+		public override int Order { get { return 0; } }
+
+		public override object Create(Rt rt, Rec r)
+		{
+			var go = new GameObject("mesh");
+			go.transform.SetParent(rt.GoOf(r.Ent).transform, false);
+			var o = new MeshObj { Go = go };
+			o.F = go.AddComponent<MeshFilter>();
+			o.R = go.AddComponent<MeshRenderer>();
+			Build(rt, r, o);
+			Visuals.Apply(rt, r.Ent, o);
+			return o;
+		}
+
+		static string GeomKey(Rec r)
+		{
+			var copy = new Dictionary<string, object>(r.Data);
+			copy.Remove("opacity");
+			var side = r.Ent.Comp("material");
+			return Json.Write(copy) + "|" + (side != null ? side.Str("side", "front") : "") + "|" + (r.Content is string s ? s.Length.ToString() : "");
+		}
+
+		public override void Change(Rt rt, Rec r, Inst i)
+		{
+			var o = (MeshObj)i.Obj;
+			if (GeomKey(r) != o.GeomSig || !ReferenceEquals(i.ContentRef, r.Content)) Build(rt, r, o);
+			Visuals.Apply(rt, r.Ent);
+		}
+
+		public override void Update(Rt rt, Rec r, Inst i)
+		{
+			var o = (MeshObj)i.Obj;
+			if (o.Billboard != "none" && rt.MainCamera != null)
+			{
+				var cam = rt.MainCamera.transform;
+				var f = o.Go.transform.parent.position - cam.position;
+				if (o.Billboard == "y") f.y = 0;
+				if (f.sqrMagnitude > 1e-6) o.Go.transform.rotation = Quaternion.LookRotation(f.normalized, Vector3.up) * Quaternion.Euler(0, 180, 0);
+			}
+		}
+
+		public override void Destroy(Rt rt, Inst i)
+		{
+			var o = i.Obj as MeshObj;
+			if (o != null && o.Go != null) UnityEngine.Object.Destroy(o.Go);
+		}
+
+		void Build(Rt rt, Rec r, MeshObj o)
+		{
+			o.GeomSig = GeomKey(r);
+			string shape = r.Str("shape", "box");
+			o.Shape = shape;
+			o.Billboard = r.Str("billboard", "none");
+			var size = r.Data.ContainsKey("size") ? J.Vec(J.Get(r.Data, "size"), 3) : new double[] { 1, 1, 1 };
+			bool single = J.Get(r.Data, "size") is double;
+			int seg = (int)r.Num("segments", 16);
+			var mat = r.Ent.Comp("material");
+			string side = mat != null ? mat.Str("side", "front") : "front";
+			Geom g;
+			if (r.Source != null && !(r.Source is List<object> sl && sl.Count == 0) && r.Content == null)
+			{
+				r.Set("loaded", false); r.Set("error", "loading models from a file is not supported by this adapter yet");
+				g = Geom.Box(0.0001, 0.0001, 0.0001);
+				o.M = g.ToMesh(r.Key); o.F.sharedMesh = o.M;
+				return;
+			}
+			if (r.Content is string cs && shape != "heightmap")
+			{
+				g = Geom.Manual((Dictionary<string, object>)Json.Parse(cs));
+			}
+			else
+			{
+				double sx = size[0], sy = size.Length > 1 ? size[1] : size[0], sz = size.Length > 2 ? size[2] : size[0];
+				if (single) { sy = sz = sx; }
+				switch (shape)
+				{
+					case "sphere": g = Geom.Sphere(sx, sy, sz, seg); break;
+					case "plane": g = Geom.Plane(sx, single ? sx : sy); break;
+					case "ground": g = Geom.Ground(sx, single ? sx : sy, seg); break;
+					case "cylinder": g = Geom.Cylinder(sx, single ? sx : sy, seg); break;
+					case "capsule": g = Geom.Capsule(sx, single ? sx * 2 : sy, seg); break;
+					case "torus": g = Geom.Torus(sx, single ? sx / 4 : sy, seg); break;
+					case "lathe":
+						{
+							var pts = new List<double[]>();
+							foreach (var p in J.L(J.Get(r.Data, "profile")) ?? new List<object>()) pts.Add(J.Vec(p, 2));
+							var rim = J.Obj(r.Data, "rim");
+							g = Geom.Revolve(pts, r.Has("segments") ? (int)r.Num("segments", 32) : 32, null, J.Num(rim, "seed", 0), J.Num(rim, "amount", 0));
+							break;
+						}
+					case "heightmap":
+						{
+							var el = J.Vec(J.Get(r.Data, "elevation"), 2) ?? new double[] { 0, size[1] };
+							double[] h = null; int cols = 0, rows = 0;
+							if (r.Content is string hs)
+							{
+								var c = (Dictionary<string, object>)Json.Parse(hs);
+								var hl = J.L(J.Get(c, "heights")); var res = J.Vec(J.Get(c, "resolution"), 2);
+								cols = (int)res[0]; rows = (int)res[1];
+								h = new double[hl.Count];
+								for (int k = 0; k < h.Length; k++) h[k] = (double)hl[k];
+							}
+							g = Geom.Heightmap(sx, size.Length > 2 ? sz : sy, el[0], el[1], seg, h, cols, rows);
+							break;
+						}
+					default: g = Geom.Box(sx, sy, sz); break;
+				}
+			}
+			if (shape == "plane" || side == "double") g = Visuals.Doubled(g);
+			var inst = J.L(J.Get(r.Data, "instances"));
+			if (inst != null && inst.Count > 0) g = Visuals.Instanced(g, inst);
+			if (o.M != null) UnityEngine.Object.Destroy(o.M);
+			o.M = g.ToMesh(r.Key);
+			o.F.sharedMesh = o.M;
+			bool cast = J.Bool(J.Obj(r.Data, "shadow"), "cast", true), recv = J.Bool(J.Obj(r.Data, "shadow"), "receive", true);
+			o.R.shadowCastingMode = cast ? ShadowCastingMode.On : ShadowCastingMode.Off;
+			o.R.receiveShadows = recv;
+			var b = o.M.bounds;
+			r.Set("loaded", true);
+			r.State.Remove("error");
+			r.Set("bounds", new Dictionary<string, object> { { "min", J.Arr(b.min.x, b.min.y, -b.max.z) }, { "max", J.Arr(b.max.x, b.max.y, -b.min.z) } });
+			Visuals.Collide(rt, r, o);
+		}
+	}
+
+	public static class Visuals
+	{
+		public static Geom Doubled(Geom g)
+		{
+			int n = g.V.Count, t = g.T.Count;
+			for (int i = 0; i < n; i++) g.Add(g.V[i], -g.N[i], g.U[i]);
+			for (int i = 0; i + 2 < t; i += 3) g.Tri(g.T[i] + n, g.T[i + 2] + n, g.T[i + 1] + n);
+			return g;
+		}
+
+		public static Geom Instanced(Geom g, List<object> inst)
+		{
+			var r = new Geom();
+			foreach (var x in inst)
+			{
+				var p = J.Vec3(x, "position", new double[] { 0, 0, 0 });
+				var q = Cv.Q(J.Get(x, "rotation"));
+				var s = Cv.S(J.Get(x, "scale"));
+				// the standard's own space: a rotation turned back from Unity's
+				var m = Matrix4x4.TRS(new Vector3((float)p[0], (float)p[1], (float)p[2]), new Quaternion(-q.x, -q.y, q.z, q.w), s);
+				int b = r.V.Count;
+				for (int i = 0; i < g.V.Count; i++) r.Add(m.MultiplyPoint3x4(g.V[i]), m.MultiplyVector(g.N[i]).normalized, g.U[i]);
+				foreach (var t in g.T) r.T.Add(t + b);
+			}
+			return r;
+		}
+
+		/// <summary>Every mesh answers a query (it is drawn): a collider of its own on a layer nothing collides with. What is solid is what the document tags, or gives a collider.</summary>
+		public static void Collide(Rt rt, Rec r, MeshObj o)
+		{
+			foreach (var c in o.Go.GetComponents<Collider>()) UnityEngine.Object.Destroy(c);
+			if (o.Billboard != "none" || r.Ent.Comp("body") != null) return;
+			var tags = r.Ent.Tags;
+			bool solid = tags.Contains("solid") || tags.Contains("ground");
+			if (r.Ent.Comp("collider") != null && !solid) return;
+			if (o.M == null || o.M.vertexCount < 3) return;
+			var mc = o.Go.AddComponent<MeshCollider>();
+			mc.sharedMesh = o.M;
+			o.Go.layer = solid ? 0 : Ace.Layers.Query;
+		}
+
+		static readonly HashSet<string> logged = new HashSet<string>();
+		public static Material Default(string shader)
+		{
+			if (!logged.Contains(shader)) { logged.Add(shader); var f = Shader.Find(shader); UnityEngine.Debug.Log("[ace] shader " + shader + " -> " + (f == null ? "missing" : f.name + " supported=" + f.isSupported)); }
+			var sh = Shader.Find(shader) ?? Shader.Find("Standard") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Hidden/InternalErrorShader");
+			return new Material(sh);
+		}
+
+		/// <summary>The entity's material, made again, on its mesh.</summary>
+		public static void Apply(Rt rt, Ent e, MeshObj made = null)
+		{
+			var mi = rt.InstOf(e.Comp("mesh"));
+			var mo = made ?? (mi != null ? mi.Obj as MeshObj : null);
+			if (mo == null) return;
+			var mr = e.Comp("material");
+			var md = e.Comp("mesh").Data;
+			double opacity = J.Num(md, "opacity", 1);
+			bool fades = md.ContainsKey("opacity");
+			Color col = Color.white;
+			bool unlit = false, texAlpha = false;
+			string blend = "opaque", filter = "linear";
+			double metallic = 0, rough = 1, cutoff = 0.5;
+			Color emis = Color.black;
+			Vector2 tiling = Vector2.one, offset = Vector2.zero, regionO = Vector2.zero, regionS = Vector2.one;
+			Dictionary<string, object> maps = null;
+			if (mr != null)
+			{
+				col = Cv.C(J.Get(mr.Data, "color"), Color.white);
+				metallic = mr.Num("metallic", 0); rough = mr.Num("roughness", 1);
+				var em = J.Get(mr.Data, "emissive"); if (em != null) emis = Cv.C(em, Color.black);
+				unlit = mr.Bool("unlit", false); blend = mr.Str("blend", "opaque"); texAlpha = mr.Str("alpha", "") == "texture"; filter = mr.Str("filter", "linear");
+				cutoff = mr.Num("cutoff", 0.5);
+				var t = J.Vec(J.Get(mr.Data, "tiling"), 2); if (t != null) tiling = new Vector2((float)t[0], (float)t[1]);
+				var of = J.Vec(J.Get(mr.Data, "offset"), 2); if (of != null) offset = new Vector2((float)of[0], (float)of[1]);
+				var rg = J.Vec(J.Get(mr.Data, "region"), 4); if (rg != null) { regionO = new Vector2((float)rg[0], (float)rg[1]); regionS = new Vector2((float)rg[2], (float)rg[3]); }
+				maps = J.Obj(mr.Data, "maps");
+			}
+			if (fades && !J.Bool(md, "dither", false) && blend == "opaque" && opacity < 1) blend = "blend";
+			if (fades && blend == "opaque") blend = "blend";
+			var m = unlit ? Default("Sprites/Default") : Default("Standard");
+			bool loaded = true;
+			bool video = false;
+			if (maps != null)
+			{
+				object b = J.Get(maps, "base");
+				Texture bt = null;
+				if (b is string bs)
+				{
+					if (Tex.IsVideo(bs)) { bt = VideoMap.For(rt, bs, mr, ref loaded); video = true; }
+					else { bt = Tex.File(rt, bs, filter == "nearest"); if (bt == null) loaded = false; }
+				}
+				else if (b is Dictionary<string, object> br)
+				{
+					Texture tt; if (Tex.Made.TryGetValue(J.Str(br, "texture", ""), out tt)) bt = tt; else loaded = false;
+				}
+				if (bt != null) m.mainTexture = bt;
+				if (!unlit)
+				{
+					if (J.Get(maps, "normal") is string ns) { var nt = Tex.File(rt, ns, false, true); if (nt != null) { m.SetTexture("_BumpMap", nt); m.EnableKeyword("_NORMALMAP"); } }
+				}
+			}
+			m.mainTextureScale = new Vector2(tiling.x * regionS.x, tiling.y * regionS.y);
+			m.mainTextureOffset = new Vector2(offset.x + regionO.x, offset.y + regionO.y);
+			col.a *= (float)opacity;
+			m.color = col;
+			if (!unlit)
+			{
+				m.SetFloat("_Metallic", (float)metallic);
+				m.SetFloat("_Glossiness", (float)(1 - rough));
+				if (emis.maxColorComponent > 0) { m.EnableKeyword("_EMISSION"); m.SetColor("_EmissionColor", emis); }
+				if (blend == "blend")
+				{
+					m.SetFloat("_Mode", 3); m.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha); m.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha); m.SetInt("_ZWrite", 0);
+					m.EnableKeyword("_ALPHABLEND_ON"); m.renderQueue = 3000;
+				}
+				else if (blend == "mask")
+				{
+					m.SetFloat("_Mode", 1); m.SetFloat("_Cutoff", (float)cutoff); m.EnableKeyword("_ALPHATEST_ON"); m.renderQueue = 2450;
+				}
+			}
+			else
+			{
+				if (emis.maxColorComponent > 0) m.color = new Color(col.r * 0 + Mathf.Max(col.r, emis.r), Mathf.Max(col.g, emis.g), Mathf.Max(col.b, emis.b), col.a);
+			}
+			if (mo.Mat != null) UnityEngine.Object.Destroy(mo.Mat);
+			mo.Mat = m;
+			mo.R.sharedMaterial = m;
+			mo.Opacity = opacity;
+			if (mr != null) mr.Set("loaded", loaded);
+		}
+	}
+
+	public class MaterialOp : Op
+	{
+		public override string Type { get { return "material"; } }
+		public override int Order { get { return -10; } }
+		public override object Create(Rt rt, Rec r) { r.Set("loaded", true); Visuals.Apply(rt, r.Ent); return null; }
+		public override void Change(Rt rt, Rec r, Inst i) { Visuals.Apply(rt, r.Ent); }
+	}
+
+	public static class Layers { public const int Query = 9; }
+
+	/// <summary>A picture that moves: a material map that is a video.</summary>
+	public static class VideoMap
+	{
+		static readonly Dictionary<string, RenderTexture> made = new Dictionary<string, RenderTexture>();
+		static readonly Dictionary<string, string> status = new Dictionary<string, string>();
+		public static Texture For(Rt rt, string location, Rec mat, ref bool loaded)
+		{
+			RenderTexture t;
+			if (made.TryGetValue(location, out t)) { loaded = status[location] != "preparing"; return t; }
+			t = new RenderTexture(640, 360, 0);
+			made[location] = t; status[location] = "preparing";
+			var go = new GameObject("video " + location);
+			go.transform.SetParent(rt.transform, false);
+			var vp = go.AddComponent<VideoPlayer>();
+			vp.source = VideoSource.Url;
+			vp.url = "file://" + rt.Resolve(location);
+			vp.renderMode = VideoRenderMode.RenderTexture;
+			vp.targetTexture = t;
+			vp.isLooping = true;
+			vp.audioOutputMode = VideoAudioOutputMode.None;
+			vp.prepareCompleted += p => { status[location] = "playing"; p.Play(); };
+			vp.errorReceived += (p, m) => { status[location] = "failed"; UnityEngine.Debug.LogWarning("[ace] video " + location + ": " + m); };
+			vp.Prepare();
+			loaded = false;
+			return t;
+		}
+		public static string Status(string location) { string s; return status.TryGetValue(location, out s) ? s : null; }
+	}
+
+	// ============================================================ text
+
+	public class TextOp : Op
+	{
+		public override string Type { get { return "text"; } }
+		public override object Create(Rt rt, Rec r)
+		{
+			var go = new GameObject("text");
+			go.transform.SetParent(rt.GoOf(r.Ent).transform, false);
+			var tm = go.AddComponent<TextMesh>();
+			tm.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+			go.GetComponent<MeshRenderer>().sharedMaterial = tm.font.material;
+			Apply(rt, r, tm);
+			return tm;
+		}
+		public override void Change(Rt rt, Rec r, Inst i) { Apply(rt, r, (TextMesh)i.Obj); }
+		public override void Destroy(Rt rt, Inst i) { var tm = i.Obj as TextMesh; if (tm != null) UnityEngine.Object.Destroy(tm.gameObject); }
+		public override void Update(Rt rt, Rec r, Inst i)
+		{
+			var tm = (TextMesh)i.Obj;
+			string bb = r.Str("billboard", "none");
+			if (bb != "none" && rt.MainCamera != null)
+			{
+				var f = tm.transform.position - rt.MainCamera.transform.position;
+				if (bb == "y") f.y = 0;
+				if (f.sqrMagnitude > 1e-6) tm.transform.rotation = Quaternion.LookRotation(f.normalized, Vector3.up);
+			}
+		}
+		void Apply(Rt rt, Rec r, TextMesh tm)
+		{
+			string text = r.ContentText ?? "";
+			double size = r.Num("size", 0.5);
+			tm.text = text;
+			tm.fontSize = 64;
+			tm.characterSize = (float)(size / 6.4);
+			tm.color = Cv.C(J.Get(r.Data, "color"), Color.white);
+			string anchor = r.Str("anchor", "center"), align = r.Str("align", "center");
+			bool top = anchor.Contains("top"), left = anchor.Contains("left");
+			tm.anchor = top ? (left ? TextAnchor.UpperLeft : TextAnchor.UpperCenter) : (left ? TextAnchor.MiddleLeft : TextAnchor.MiddleCenter);
+			tm.alignment = align == "left" ? TextAlignment.Left : align == "right" ? TextAlignment.Right : TextAlignment.Center;
+			int lines = 1; int longest = 0, cur = 0;
+			foreach (char c in text) { if (c == '\n') { lines++; longest = Math.Max(longest, cur); cur = 0; } else cur++; }
+			longest = Math.Max(longest, cur);
+			double w = longest * size * 0.55, h = lines * size * 1.25;
+			r.Set("lines", (double)lines);
+			r.Set("loaded", true);
+			r.Set("bounds", new Dictionary<string, object> { { "min", J.Arr(-w / 2, -h / 2, 0) }, { "max", J.Arr(w / 2, h / 2, 0) } });
+		}
+	}
+
+	// ============================================================ camera and light
+
+	public class CameraOp : Op
+	{
+		public override string Type { get { return "camera"; } }
+		public override object Create(Rt rt, Rec r)
+		{
+			var go = new GameObject("camera");
+			go.transform.SetParent(rt.GoOf(r.Ent).transform, false);
+			var c = go.AddComponent<Camera>();
+			go.AddComponent<AudioListener>().enabled = false;
+			Apply(rt, r, c);
+			r.Set("supported", new List<object>()); r.Set("presenting", false);
+			return c;
+		}
+		public override void Change(Rt rt, Rec r, Inst i) { Apply(rt, r, (Camera)i.Obj); }
+		public override void Destroy(Rt rt, Inst i) { var c = i.Obj as Camera; if (c != null) UnityEngine.Object.Destroy(c.gameObject); }
+		void Apply(Rt rt, Rec r, Camera c)
+		{
+			bool ortho = r.Str("projection", "perspective") == "orthographic";
+			c.orthographic = ortho;
+			if (ortho) c.orthographicSize = (float)(r.Num("size", 10) / 2);
+			else c.fieldOfView = (float)(r.Num("fov", 1.05) * 180 / Math.PI);
+			c.nearClipPlane = (float)Math.Max(0.01, r.Num("near", 0.1));
+			c.farClipPlane = (float)r.Num("far", 1000);
+			var v = J.Vec(J.Get(r.Data, "viewport"), 4);
+			c.rect = v != null ? new Rect((float)v[0], (float)v[1], (float)v[2], (float)v[3]) : new Rect(0, 0, 1, 1);
+			c.depth = (float)r.Num("order", 0);
+			c.clearFlags = r.Num("order", 0) > 0 ? CameraClearFlags.Depth : CameraClearFlags.SolidColor;
+			c.backgroundColor = new Color(0.55f, 0.65f, 0.8f);
+		}
+		public override void Update(Rt rt, Rec r, Inst i)
+		{
+			// the first of the cameras that are switched on, by order, is the view
+			if (rt.MainCamera == null || !rt.MainCamera.gameObject.activeInHierarchy || (r.Num("order", 0) < rt.MainCameraRec.Num("order", 0) && ((Camera)i.Obj).gameObject.activeInHierarchy))
+			{
+				var c = (Camera)i.Obj;
+				if (c.gameObject.activeInHierarchy) { rt.MainCamera = c; rt.MainCameraRec = r; }
+			}
+			var al = ((Camera)i.Obj).GetComponent<AudioListener>();
+			if (al != null) al.enabled = rt.MainCamera == (Camera)i.Obj;
+		}
+	}
+
+	public class LightOp : Op
+	{
+		public override string Type { get { return "light"; } }
+		public override object Create(Rt rt, Rec r)
+		{
+			var go = new GameObject("light");
+			go.transform.SetParent(rt.GoOf(r.Ent).transform, false);
+			var l = go.AddComponent<Light>();
+			Apply(rt, r, l);
+			return l;
+		}
+		public override void Change(Rt rt, Rec r, Inst i) { Apply(rt, r, (Light)i.Obj); }
+		public override void Destroy(Rt rt, Inst i) { var l = i.Obj as Light; if (l != null) UnityEngine.Object.Destroy(l.gameObject); }
+		void Apply(Rt rt, Rec r, Light l)
+		{
+			string type = r.Str("type", "directional");
+			var col = Cv.C(J.Get(r.Data, "color"), Color.white);
+			float intensity = (float)r.Num("intensity", 1);
+			if (type == "ambient")
+			{
+				l.enabled = false;
+				RenderSettings.ambientMode = AmbientMode.Trilight;
+				var sky = col * intensity * 0.5f; var ground = Cv.C(J.Get(r.Data, "ground"), col) * intensity * 0.5f;
+				RenderSettings.ambientSkyColor = sky; RenderSettings.ambientEquatorColor = (sky + ground) * 0.5f; RenderSettings.ambientGroundColor = ground;
+				return;
+			}
+			l.type = type == "point" ? LightType.Point : type == "spot" ? LightType.Spot : LightType.Directional;
+			l.color = col;
+			l.intensity = type == "directional" ? intensity * 0.45f : intensity * 0.4f;
+			l.range = (float)r.Num("range", 10);
+			l.spotAngle = (float)(r.Num("angle", 0.7) * 2 * 180 / Math.PI);
+			l.enabled = r.Bool("on", true);
+			l.shadows = r.Data.ContainsKey("shadow") ? LightShadows.Soft : LightShadows.None;
+		}
+	}
+}

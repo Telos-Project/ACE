@@ -260,10 +260,38 @@
 		});
 	};
 
-	const recordFor = (context, entityKey, type) =>
-		context.resolved.components.find(record =>
-			record.type === type && record.entityKey === entityKey
-		);
+	/*
+
+		A component of an entity, by its type. The components are listed once a
+		frame (the document is resolved) and this is asked for once for each
+		piece of each entity in the frame, so the list is indexed, the first
+		time it is asked, and the index lasts as long as the list does.
+
+	*/
+	const recordFor = (context, entityKey, type) => {
+
+		let list = context.resolved.components;
+
+		if(context.recordIndex == null || context.recordIndexOf !== list) {
+
+			let index = new Map();
+
+			list.forEach(record => {
+
+				let key = record.entityKey + "\u0000" + record.type;
+
+				if(!index.has(key))
+					index.set(key, record);
+			});
+
+			context.recordIndex = index;
+			context.recordIndexOf = list;
+		}
+
+		return context.recordIndex.get(entityKey + "\u0000" + type);
+	};
+
+	const parsedPaths = new Map();
 
 	const siblingInstance = (context, instance, type) => {
 
@@ -1762,6 +1790,17 @@
 		if(engine == null || engine.unlocked)
 			return;
 
+		/*
+
+			A resume that is already under way is left to finish: Babylon's
+			unlock() answers a second call by suspending the context first, so
+			called every frame it undoes the resume as fast as it is made (and
+			the faster the frames, the longer nothing is heard).
+
+		*/
+		if(engine._tryToRun === true)
+			return;
+
 		engine.useCustomUnlockedButton = true;
 
 		if(typeof engine.unlock === "function")
@@ -2342,8 +2381,22 @@
 
 				operators[1].apply(context, instance, object);
 
-				if(scene.activeCamera == null)
-					scene.activeCamera = camera;
+				/*
+
+					Cameras are drawn in their `order` (§2.3.2), lowest first,
+					each over what the one before it drew: the first of them is
+					the scene's camera (what the camera-space entities, the
+					audio listener and the terrain follow), the others are
+					drawn into their viewports after it.
+
+				*/
+				object.order = data.order != null ? data.order : 0;
+
+				if(context.meta.cameraObjects == null)
+					context.meta.cameraObjects = new Set();
+
+				context.meta.cameraObjects.add(object);
+				operators[1].arrange(context);
 
 				ace.setState(context, instance.record, {
 					supported: [],
@@ -2410,6 +2463,16 @@
 
 				camera.speed = data.speed != null ? data.speed : 1;
 
+				/* the planes follow the document when it changes them (a world of planets is looked at from near and from far) */
+				camera.minZ = data.near != null ? data.near : 0.1;
+				camera.maxZ = data.far != null ? data.far : 1000;
+
+				if((data.order != null ? data.order : 0) !== object.order) {
+
+					object.order = data.order != null ? data.order : 0;
+					operators[1].arrange(context);
+				}
+
 				/*
 
 					A target is a world-space point, but Babylon aims a parented
@@ -2445,6 +2508,51 @@
 					camera.detachControl();
 					object.attached = false;
 				}
+			},
+
+			arrange: context => {
+
+				let scene = context.meta.scene;
+
+				if(context.meta.cameraObjects == null)
+					return;
+
+				/* a camera whose entity is switched off is not drawn */
+				let list = Array.from(context.meta.cameraObjects).filter(
+					object => !object.camera.isDisposed() &&
+						(object.node == null || object.node.isEnabled())
+				).sort((a, b) => a.order - b.order);
+
+				if(list.length === 0)
+					return;
+
+				let signature = list.map(object => object.camera.name).join(",");
+
+				/*
+
+					Babylon leaves the scene's camera as the last one it drew, so
+					it is put back once the frame is drawn: what follows the view
+					(the camera-space entities, the listener) follows the first.
+
+				*/
+				if(context.meta.cameraHook !== scene) {
+
+					context.meta.cameraHook = scene;
+
+					scene.onAfterRenderObservable.add(() => {
+
+						if(scene.activeCameras != null && scene.activeCameras.length > 0)
+							scene.activeCamera = scene.activeCameras[0];
+					});
+				}
+
+				if(context.meta.cameraSignature === signature && scene.activeCamera === list[0].camera)
+					return;
+
+				context.meta.cameraSignature = signature;
+				scene.activeCamera = list[0].camera;
+				scene.activeCameras = list.length > 1 ?
+					list.map(object => object.camera) : [];
 			},
 
 			/*
@@ -3051,6 +3159,17 @@
 				let material = new BABYLON.PBRMaterial(
 					instance.path.join("."), context.meta.scene
 				);
+
+				/*
+
+					A surface is lit by the lights nearest it and no more: each
+					light a shader carries is a uniform block of its own, and a
+					card allows a dozen in all, so a document of a dozen lamps
+					(a beacon to each room) would otherwise not compile a shader
+					at all and draw nothing.
+
+				*/
+				material.maxSimultaneousLights = 6;
 
 				let object = { material };
 
@@ -4089,6 +4208,8 @@
 
 				if(previous != null && previous.data != null &&
 					instance.object.mesh != null &&
+					/* (new content is new geometry: it is not a fade) */
+					previous.content === instance.content &&
 					rest(previous.data) === rest(instance.data)) {
 
 					let mesh = instance.object.mesh;
@@ -4616,13 +4737,34 @@
 					let mesh = impostor.object;
 					let node = context.meta.nodes[instance.entityKey];
 
+					/*
+
+						The value is in the frame of the entity's parent: the
+						mesh simulates in the world, so it is carried through
+						the parent the entity has, or had when it was detached.
+
+					*/
+					let parent = node != null && node.parent != null ? node.parent :
+						context.meta.bodyParents != null ? context.meta.bodyParents[instance.entityKey] : null;
+
 					[mesh, node].filter(target => target != null).forEach(target => {
 
-						if(field === "position")
-							target.position = vector(value);
-						else if(field === "rotation")
-							target.rotationQuaternion = quaternion(value);
-						else
+						let world = target === mesh && parent != null || target === node && node.parent == null && parent != null;
+
+						if(field === "position") {
+
+							target.position = world ?
+								BABYLON.Vector3.TransformCoordinates(vector(value), parent.getWorldMatrix()) :
+								vector(value);
+
+						} else if(field === "rotation") {
+
+							let local = quaternion(value);
+
+							target.rotationQuaternion = world && parent.absoluteRotationQuaternion != null ?
+								parent.absoluteRotationQuaternion.multiply(local) : local;
+
+						} else
 							target.scaling = scale(value);
 					});
 
@@ -4648,14 +4790,21 @@
 
 					let node = context.meta.nodes[instance.entityKey];
 
-					if(node != null) {
+					/* a teleport is to a place in the world: the simulated mesh is put there, and the entity follows it */
+					[impostor.object, node].filter(target => target != null).forEach(target => {
+
+						if(target === node && node.parent != null)
+							return;
 
 						if(Array.isArray(value.position))
-							node.position = vector(value.position);
+							target.position = vector(value.position);
 
 						if(value.rotation != null)
-							node.rotationQuaternion = quaternion(value.rotation);
-					}
+							target.rotationQuaternion = quaternion(value.rotation);
+					});
+
+					if(impostor.object != null && impostor.object.computeWorldMatrix != null)
+						impostor.object.computeWorldMatrix(true);
 
 					impostor.setLinearVelocity(BABYLON.Vector3.Zero());
 					impostor.setAngularVelocity(BABYLON.Vector3.Zero());
@@ -5272,6 +5421,12 @@
 				if(instance.data.continuous !== true)
 					return;
 
+				/* A query of something that is switched off, or under what is, is not asked: nothing there is looking, and a world of hundreds of them asked each frame is most of the frame. */
+				let owner = context.meta.nodes[instance.entityKey];
+
+				if(owner != null && owner.isEnabled != null && !owner.isEnabled(true))
+					return;
+
 				/*
 
 					`every` (a number of frames, 1 if it is not given): a probe that need
@@ -5499,7 +5654,18 @@
 
 						try {
 
-							let parts = JSON.parse(path);
+							/* (a mesh's path is read once: an overlap goes through every mesh of the world, and the same few thousand strings come back each frame) */
+							let parts = parsedPaths.get(path);
+
+							if(parts === undefined) {
+
+								parts = JSON.parse(path);
+
+								if(parsedPaths.size > 20000)
+									parsedPaths.clear();
+
+								parsedPaths.set(path, parts);
+							}
 
 							return Array.isArray(parts) && parts.length >= ownPath.length &&
 								ownPath.every((part, index) => parts[index] === part);
@@ -6406,6 +6572,26 @@
 
 			let live = { };
 
+			operators[1].arrange(context);
+
+			/*
+
+				A model's importer lets each of its materials carry as many lights
+				as there are in the scene, which is a uniform block each, and a
+				card allows a dozen: past that the shader is not made and the
+				surface is not drawn (the beacon of every room of a house is a
+				light). They are put back to what a surface needs, as they arrive.
+
+			*/
+			if(context.frame % 10 === 1) {
+
+				context.meta.scene.materials.forEach(material => {
+
+					if(material.maxSimultaneousLights > 6)
+						material.maxSimultaneousLights = 6;
+				});
+			}
+
 			/*
 
 				A world far larger than a float can place (a planet a hundred
@@ -6566,15 +6752,43 @@
 					*/
 					simulatedMesh.computeWorldMatrix(true);
 
-					if(previous !== signature) {
+					/*
 
-						if(Array.isArray(data.position))
-							simulatedMesh.position = vector(data.position);
+						The document's position is in its parent's frame (§2.1.4):
+						the first frame has it already in the world, from when the
+						mesh was lifted out (see the collider), and a change after
+						that is carried through the parent the entity had.
+
+					*/
+					if(node.parent != null) {
+
+						if(context.meta.bodyParents == null)
+							context.meta.bodyParents = { };
+
+						context.meta.bodyParents[record.key] = node.parent;
+					}
+
+					if(previous !== undefined && previous !== signature) {
+
+						let parent = context.meta.bodyParents != null ?
+							context.meta.bodyParents[record.key] : null;
+						let carry = parent != null ? parent.getWorldMatrix() : null;
+
+						if(Array.isArray(data.position)) {
+
+							simulatedMesh.position = carry != null ?
+								BABYLON.Vector3.TransformCoordinates(vector(data.position), carry) :
+								vector(data.position);
+						}
 
 						if(data.rotation != null) {
 
-							simulatedMesh.rotationQuaternion =
-								quaternion(data.rotation);
+							let local = quaternion(data.rotation);
+							let turn = parent != null && parent.absoluteRotationQuaternion != null ?
+								parent.absoluteRotationQuaternion : null;
+
+							simulatedMesh.rotationQuaternion = turn != null ?
+								turn.multiply(local) : local;
 						}
 
 						simulatedMesh.computeWorldMatrix(true);

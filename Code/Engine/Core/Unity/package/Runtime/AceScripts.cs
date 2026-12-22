@@ -1,0 +1,135 @@
+// ACE Liberty on Unity: scripts (2.4). The language every adapter has is JavaScript, and here it is run by Jint, a JavaScript interpreter written in C# (BSD-2).
+// A script is the body of a function of (state, path); with `input: "object"` the state is the document as an object, and what comes back is a patch (RFC 7386).
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text;
+using Jint;
+using Jint.Native;
+
+namespace Ace
+{
+	public class Scripts
+	{
+		readonly Rt rt;
+		readonly Engine eng;
+		readonly JsValue fnParse, fnStr, fnMerge;
+		readonly Dictionary<string, KeyValuePair<string, JsValue>> compiled = new Dictionary<string, KeyValuePair<string, JsValue>>();
+
+		public Scripts(Rt rt)
+		{
+			this.rt = rt;
+			eng = new Engine(o => o.Strict(false));
+			eng.Execute(@"
+				globalThis.__parse = function(s) { return JSON.parse(s); };
+				globalThis.__str = function(v) { return JSON.stringify(v); };
+				globalThis.__merge = function merge(t, p) {
+					for (var k in p) {
+						var v = p[k];
+						if (v === null) { delete t[k]; continue; }
+						if (typeof v === 'object' && !Array.isArray(v)) {
+							if (typeof t[k] !== 'object' || t[k] === null || Array.isArray(t[k])) t[k] = {};
+							merge(t[k], v);
+						} else t[k] = v;
+					}
+					return t;
+				};
+				globalThis.console = { log: function() {}, warn: function() {}, error: function() {} };
+			");
+			fnParse = eng.GetValue("__parse");
+			fnStr = eng.GetValue("__str");
+			fnMerge = eng.GetValue("__merge");
+		}
+
+		JsValue Call(JsValue fn, params JsValue[] args) { return eng.Invoke(fn, JsValue.Undefined, args); }
+		static JsValue S(string s) { return new JsString(s); }
+
+		JsValue kept;
+
+		/// <summary>Runs the scripts of a phase. With `again`, the state the last run left is used as it is: a fixed step that follows another in one frame sees the document the previous step left.</summary>
+		public void Run(string phase, bool again = false)
+		{
+			var scripts = new List<Rec>();
+			var helpers = new List<Rec>();
+			foreach (var r in rt.Recs)
+			{
+				if (r.Type != "script" || !r.Bool("enabled", true) || r.Str("language", "js").ToLowerInvariant() != "js") continue;
+				if (r.Bool("helper", false)) { helpers.Add(r); continue; }
+				if (r.Str("phase", "update") == phase) scripts.Add(r);
+			}
+			if (scripts.Count == 0) return;
+			Comparison<Rec> byOrder = (a, b) => { int c = a.Num("order", 0).CompareTo(b.Num("order", 0)); return c != 0 ? c : string.CompareOrdinal(a.Key, b.Key); };
+			scripts.Sort(byOrder);
+			helpers.Sort(byOrder);
+			var hb = new StringBuilder();
+			foreach (var h in helpers) if (h.ContentText != null) hb.Append(h.ContentText).Append('\n');
+			string helperText = hb.ToString();
+
+			string text = null;
+			JsValue state = again ? kept : null;
+			bool dirty = false;
+			foreach (var r in scripts)
+			{
+				var sw = Stopwatch.StartNew();
+				string err = null;
+				try
+				{
+					if (r.ContentText == null) throw new Exception("no code");
+					string input = r.Str("input", "string").ToLowerInvariant();
+					JsValue arg;
+					if (input == "object")
+					{
+						if (state == null) state = Call(fnParse, S(Json.Write(rt.Root)));
+						arg = state;
+					}
+					else
+					{
+						if (text == null || dirty) { text = Json.Write(rt.Root); dirty = false; }
+						arg = S(text);
+					}
+					JsValue fn = Compile(r, helperText + r.ContentText);
+					var path = new List<object>(r.Ent.Path); path.Add(r.Name);
+					JsValue pathJs = Call(fnParse, S(Json.Write(path)));
+					JsValue ret = Call(fn, arg, pathJs);
+					string patchText = null;
+					if (ret.IsString()) patchText = ret.AsString();
+					else if (!ret.IsUndefined() && !ret.IsNull()) patchText = Call(fnStr, ret).AsString();
+					if (!string.IsNullOrEmpty(patchText))
+					{
+						var parsed = Json.Parse(patchText) as Dictionary<string, object>;
+						if (parsed != null)
+						{
+							if (r.Str("output", "patch") == "override") { rt.Root.Clear(); foreach (var kv in parsed) rt.Root[kv.Key] = kv.Value; state = null; }
+							else
+							{
+								J.Merge(rt.Root, parsed);
+								if (state != null) Call(fnMerge, state, Call(fnParse, S(patchText)));
+							}
+							dirty = true;
+							rt.Collect();
+						}
+					}
+				}
+				catch (Exception ex) { err = ex.Message; }
+				sw.Stop();
+				kept = state;
+				// the script's own state; it was collected before the patch, so its record may have been made again: write where the document keeps it now
+				Rec now;
+				var target = rt.RecByKey.TryGetValue(r.Key, out now) ? now : r;
+				target.State["error"] = err;
+				target.State["runs"] = target.State.ContainsKey("runs") && target.State["runs"] is double d ? d + 1 : 1.0;
+				target.State["duration"] = sw.Elapsed.TotalSeconds;
+				if (err != null && rt.Frame < 4) UnityEngine.Debug.LogWarning("[ace] script " + r.Key + ": " + err);
+			}
+		}
+
+		JsValue Compile(Rec r, string code)
+		{
+			KeyValuePair<string, JsValue> c;
+			if (compiled.TryGetValue(r.Key, out c) && c.Key == code) return c.Value;
+			JsValue fn = eng.Evaluate("(function(state, path) {\n" + code + "\n})");
+			compiled[r.Key] = new KeyValuePair<string, JsValue>(code, fn);
+			return fn;
+		}
+	}
+}

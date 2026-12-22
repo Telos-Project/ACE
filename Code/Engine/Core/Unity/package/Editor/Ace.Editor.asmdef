@@ -1,0 +1,6 @@
+{
+	"name": "Ace.Editor",
+	"rootNamespace": "Ace.Editor",
+	"references": ["Ace.Runtime"],
+	"includePlatforms": ["Editor"]
+}

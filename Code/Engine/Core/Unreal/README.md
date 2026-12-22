@@ -1,0 +1,31 @@
+# ACE Liberty for Unreal Engine
+
+Plays an ACE Liberty document (`game.json`) in Unreal Engine 5. `plugin/AceLiberty` is a runtime C++ plugin; `export/aceUnreal.mjs` makes a project containing it, builds it with UnrealBuildTool, and runs the game, all from the command line.
+
+## Requirements
+- Windows
+- Unreal Engine 5.x (default location `C:/Users/<you>/Epic Games/UE_5.9`; use `--engine <root>` if yours differs)
+- Visual Studio 2022 Build Tools with the C++ toolchain and a Windows 10/11 SDK
+- [Node.js](https://nodejs.org) 18 or later (runs the exporter)
+
+## Usage
+`<gameDir>` is a folder with `game.json` and the files it refers to (e.g. `assets/...`).
+
+```
+node export/aceUnreal.mjs build <gameDir> <outDir> [--engine <UE root>]
+node export/aceUnreal.mjs run   <outDir> [--windowed] [--seconds <n>] [--engine <UE root>]
+```
+
+`build` writes a code project to `<outDir>/project` (with the plugin copied in) and compiles it; `run` starts the game, windowless by default or in a window with `--windowed`.
+The game can be pointed elsewhere with the command-line arguments `-ace-game=<path to game.json>` and `-ace-storage=<folder for saved data>`.
+
+To use the plugin in your own project, copy `plugin/AceLiberty` into its `Plugins` folder, enable it, and start the game with `-ace-game=...`. It also needs the engine's ProceduralMeshComponent plugin.
+
+## Dependencies
+Fetched and built automatically the first time `build` runs (needs network access, CMake and the Visual Studio build tools), into `plugin/AceLiberty/Source/ThirdParty/quickjs`:
+
+| Library | Version | Used for | Licence |
+|---|---|---|---|
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | 0.18.0 | Running the document's JavaScript scripts | MIT |
+
+If you use the plugin without the exporter, put `include/quickjs.h` and `lib/Win64/qjs.lib` (static, Release, `/MD`) in that folder yourself.

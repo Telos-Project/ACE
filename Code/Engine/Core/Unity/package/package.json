@@ -1,0 +1,8 @@
+{
+	"name": "org.ace.liberty",
+	"displayName": "ACE Liberty",
+	"version": "0.1.0",
+	"unity": "6000.0",
+	"description": "Runs an ACE Liberty document (a game.json) in Unity. Scripts run in Jint.",
+	"keywords": ["ace", "liberty"]
+}

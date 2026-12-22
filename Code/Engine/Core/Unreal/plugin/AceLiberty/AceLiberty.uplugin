@@ -1,0 +1,14 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1.0",
+	"FriendlyName": "ACE Liberty",
+	"Description": "Runs an ACE Liberty document (a game.json) in Unreal. Scripts run in QuickJS.",
+	"Category": "Gameplay",
+	"CreatedBy": "ACE",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Modules": [ { "Name": "AceLiberty", "Type": "Runtime", "LoadingPhase": "Default" } ],
+	"Plugins": [ { "Name": "ProceduralMeshComponent", "Enabled": true } ]
+}

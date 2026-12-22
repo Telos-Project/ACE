@@ -1,0 +1,11 @@
+{
+	"name": "Ace.Runtime",
+	"rootNamespace": "Ace",
+	"references": [],
+	"includePlatforms": [],
+	"excludePlatforms": [],
+	"allowUnsafeCode": false,
+	"overrideReferences": false,
+	"autoReferenced": true,
+	"precompiledReferences": ["Jint.dll", "Acornima.dll"]
+}

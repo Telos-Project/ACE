@@ -22,6 +22,7 @@
 
 */
 
+require("./deps.js").ensureDeps();
 const acorn = require("acorn");
 
 const KEYWORDS = new Set([

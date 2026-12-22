@@ -1181,6 +1181,7 @@
 				);
 
 				delete context.instances[id];
+				context.instanceVersion = (context.instanceVersion || 0) + 1;
 				ace.clearState(context, id);
 			});
 
@@ -1249,6 +1250,7 @@
 
 				instance.object = object;
 				context.instances[id] = instance;
+				context.instanceVersion = (context.instanceVersion || 0) + 1;
 			});
 
 			/* Fire change against the snapshot, then resynchronise it. */
@@ -1320,6 +1322,27 @@
 
 			ace.runScripts(context, "update");
 
+			/*
+
+				Scripts of the phase "step" run once for each fixed step of the
+				simulation (§2.2.5, §2.3.13): the time that has passed is carried
+				over and spent in whole steps, at most four in a frame, so that a
+				stall does not compound.
+
+			*/
+			let size = context.meta.step != null ? context.meta.step : 1 / 60;
+
+			context.meta.stepSpent = Math.min(
+				(context.meta.stepSpent != null ? context.meta.stepSpent : 0) +
+				(context.meta.frame != null ? context.meta.frame : size), size * 4
+			);
+
+			while(context.meta.stepSpent >= size - 1e-9) {
+
+				context.meta.stepSpent -= size;
+				ace.runScripts(context, "step");
+			}
+
 			ace.reconcile(context);
 			ace.consume(context);
 
@@ -1387,6 +1410,7 @@
 			});
 
 			context.instances = { };
+			context.instanceVersion = (context.instanceVersion || 0) + 1;
 			context.state = { };
 			context.scripts = { };
 
