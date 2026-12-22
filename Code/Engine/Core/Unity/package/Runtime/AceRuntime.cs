@@ -287,7 +287,10 @@ namespace Ace
 			try { for (int b = 0; b < 3; b++) if (Input.GetMouseButton(b)) digital.Add("button" + b); } catch (Exception) { }
 			pad["digital"] = digital; pad["pressed"] = new List<object>(); pad["released"] = new List<object>();
 			var an = new Dictionary<string, object>();
-			an["x"] = (double)(m.x / w); an["y"] = (double)(m.y / h); an["dx"] = 0.0; an["dy"] = 0.0;
+			an["x"] = (double)(m.x / w); an["y"] = (double)(m.y / h);
+			// how far it moved since the last frame, in shares of the screen (up is positive)
+			an["dx"] = HavePointer ? (double)((m.x - PrevPointer.x) / w) : 0.0; an["dy"] = HavePointer ? (double)((m.y - PrevPointer.y) / h) : 0.0;
+			PrevPointer = m; HavePointer = true;
 			pad["analog"] = an;
 			J.Ensure(J.Ensure(cu["pointer-0"] as Dictionary<string, object>, "properties"), "tags");
 		}
@@ -304,6 +307,7 @@ namespace Ace
 
 		/// <summary>The entity tree is gathered again at the start of a frame when this is set: by a new external package, or a document change that added or removed something.</summary>
 		public bool NeedCollect = true;
+		Vector3 PrevPointer; bool HavePointer;
 
 		public void Collect()
 		{

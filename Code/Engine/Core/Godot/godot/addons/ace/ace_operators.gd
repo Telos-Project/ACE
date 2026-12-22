@@ -404,12 +404,55 @@ func _camera(runtime, instance: Dictionary) -> Dictionary:
 		camera.projection = Camera3D.PROJECTION_PERSPECTIVE
 		camera.fov = rad_to_deg(float(data.get("fov", 1.05)))
 
-	runtime.node_for(instance["entity"]).add_child(camera)
+	var holder = null
+	var following = null
+	var region = data.get("viewport")
+	var inset = region is Array and region.size() >= 4 and not (
+		float(region[0]) <= 0.0 and float(region[1]) <= 0.0
+		and float(region[2]) >= 1.0 and float(region[3]) >= 1.0)
+
+	if inset:
+		## A camera that draws into part of the display (a map in the corner)
+		## looks from a viewport of its own, laid over the main picture; its pose
+		## is the entity's, followed by a node that stands where the entity does.
+		holder = CanvasLayer.new()
+		holder.name = "inset"
+		holder.layer = 1 + int(data.get("order", 0))
+
+		var container = SubViewportContainer.new()
+		container.stretch = true
+		container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		container.anchor_left = float(region[0])
+		container.anchor_right = float(region[0]) + float(region[2])
+		container.anchor_bottom = 1.0 - float(region[1])
+		container.anchor_top = 1.0 - float(region[1]) - float(region[3])
+		container.offset_left = 0
+		container.offset_right = 0
+		container.offset_top = 0
+		container.offset_bottom = 0
+		holder.add_child(container)
+
+		var view = SubViewport.new()
+		view.transparent_bg = not truth(data.get("clear"), true)
+		view.handle_input_locally = false
+		container.add_child(view)
+		view.add_child(camera)
+		runtime.add_child(holder)
+
+		var follow = RemoteTransform3D.new()
+		follow.use_global_coordinates = true
+		runtime.node_for(instance["entity"]).add_child(follow)
+		follow.remote_path = follow.get_path_to(camera)
+		following = follow
+	else:
+		runtime.node_for(instance["entity"]).add_child(camera)
 
 	if data.get("target") is Array:
 		camera.look_at(vector(data["target"]), Vector3.UP)
 
-	camera.current = runtime.claim_camera()
+	camera.current = (not inset) and runtime.claim_camera()
+	if inset:
+		camera.current = true
 
 	runtime.set_state(instance["record"], {
 		"supported": runtime.xr_modes(), "presenting": runtime.xr_presenting()
@@ -418,7 +461,7 @@ func _camera(runtime, instance: Dictionary) -> Dictionary:
 	if data.get("xr") is Dictionary:
 		runtime.request_xr(camera, data["xr"], instance)
 
-	return {"camera": camera}
+	return {"camera": camera, "holder": holder, "following": following}
 
 
 func _light(runtime, instance: Dictionary) -> Dictionary:
@@ -1691,7 +1734,7 @@ func destroy(_runtime, type: String, instance: Dictionary) -> void:
 		_runtime.terrain.destroy(_runtime, instance)
 		_runtime.terrains.erase(instance["entityKey"])
 
-	for key in ["environment", "camera", "light", "node", "label", "shape",
+	for key in ["environment", "camera", "holder", "following", "light", "node", "label", "shape",
 			"player"]:
 		var node = object.get(key)
 

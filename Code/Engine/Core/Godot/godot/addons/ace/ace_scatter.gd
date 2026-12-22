@@ -544,8 +544,15 @@ func _build(runtime, instance: Dictionary, object: Dictionary, buckets: Array, l
 						var axis = Vector3.UP.cross(lean).normalized()
 						basis = Basis(axis, acos(minf(1.0, lean.y))) * basis
 
+			## stood on the ground where there is a terrain under the place
+			var base = array[record + 1]
+			var floor_at = runtime.ground_height(array[record] + origin.x, array[record + 2] + origin.z)
+
+			if floor_at != null:
+				base = floor_at - origin.y
+
 			placed[at] = Transform3D(basis.scaled(Vector3(size, size, size)),
-				Vector3(array[record], array[record + 1], array[record + 2]))
+				Vector3(array[record], base, array[record + 2]))
 			at += 1
 
 	var holder: Node3D = object["holder"]

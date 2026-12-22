@@ -224,10 +224,16 @@ void UAceSubsystem::WriteReserved(double Dt)
 	float Mx = 0, My = 0;
 	APlayerController* Pc = UGameplayStatics::GetPlayerController(GetWorld(), 0);
 	TArray<FString> Digital;
+	if (Pc && !PointerSeen) { Pc->bShowMouseCursor = true; FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false); Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock); Pc->SetInputMode(Mode); }
 	if (Pc) { Pc->GetMousePosition(Mx, My); if (Pc->IsInputKeyDown(EKeys::LeftMouseButton)) Digital.Add(TEXT("button0")); if (Pc->IsInputKeyDown(EKeys::RightMouseButton)) Digital.Add(TEXT("button2")); }
 	Pd->SetField(TEXT("digital"), AceJ::StrArr(Digital)); Pd->SetField(TEXT("pressed"), AceJ::StrArr({})); Pd->SetField(TEXT("released"), AceJ::StrArr({}));
 	FObj An = MakeShared<FJsonObject>();
-	An->SetNumberField(TEXT("x"), Mx / Size.X); An->SetNumberField(TEXT("y"), 1.0 - My / Size.Y); An->SetNumberField(TEXT("dx"), 0); An->SetNumberField(TEXT("dy"), 0);
+	An->SetNumberField(TEXT("x"), Mx / Size.X); An->SetNumberField(TEXT("y"), 1.0 - My / Size.Y); // how far it moved this frame, in shares of the screen (up is positive): the controller's own count, which the position does not give while the cursor is captured
+	float Ddx = 0, Ddy = 0;
+	if (Pc) Pc->GetInputMouseDelta(Ddx, Ddy);
+	if (Ddx == 0 && Ddy == 0 && PointerSeen) { Ddx = Mx - PrevMx; Ddy = -(My - PrevMy); }
+	An->SetNumberField(TEXT("dx"), Ddx / Size.X); An->SetNumberField(TEXT("dy"), Ddy / Size.Y);
+	PrevMx = Mx; PrevMy = My; PointerSeen = true;
 	Pd->SetObjectField(TEXT("analog"), An);
 }
 

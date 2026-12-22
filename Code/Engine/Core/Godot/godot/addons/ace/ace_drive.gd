@@ -135,6 +135,8 @@ func _finish(runtime) -> void:
 	file.store_string(JSON.stringify({
 		"dumps": dumps, "frames": runtime.frame,
 		"seconds": (Time.get_ticks_msec() - started) / 1000.0,
+		"slowFrames": runtime._times.filter(func(t): return t > 100.0).size(),
+		"maxFrameMs": runtime._times.max() if runtime._times.size() > 0 else 0,
 		"profileMs": runtime._laps.keys().reduce(func(a, k): a[k] = snappedf(runtime._laps[k] * 1000.0, 0.1); return a, {})
 	}))
 	file.close()

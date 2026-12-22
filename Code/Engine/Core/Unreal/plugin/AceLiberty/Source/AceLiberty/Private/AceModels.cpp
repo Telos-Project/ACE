@@ -26,10 +26,8 @@ bool AceLoadModel(UAceSubsystem& Rt, FAceRec& R, FAceInst& I, USceneComponent* H
 	if (UObject* Old = I.B.Get()) { Cast<UActorComponent>(Old)->DestroyComponent(); I.B = nullptr; }
 #if ACE_GLTF
 	FglTFRuntimeConfig Cfg;
-	Cfg.TransformBaseType = EglTFRuntimeTransformBaseType::BasisMatrix;
-	Cfg.BasisVectorMatrix.XAxis = FVector(0, 1, 0);
-	Cfg.BasisVectorMatrix.YAxis = FVector(0, 0, 1);
-	Cfg.BasisVectorMatrix.ZAxis = FVector(-1, 0, 0);
+	// the plugin's own basis (UE x = -glTF z, y = x, z = y) is this adapter's mapping of the standard axes
+	Cfg.TransformBaseType = EglTFRuntimeTransformBaseType::Default;
 	Cfg.SceneScale = 100.0f;
 	UglTFRuntimeAsset* Asset = UglTFRuntimeFunctionLibrary::glTFLoadAssetFromFilename(Rt.Resolve(Source), false, Cfg);
 	if (!Asset) { R.Set(TEXT("loaded"), AceJ::B(false)); R.Set(TEXT("error"), AceJ::S(TEXT("could not read ") + Source)); return false; }
@@ -51,6 +49,22 @@ bool AceLoadModel(UAceSubsystem& Rt, FAceRec& R, FAceInst& I, USceneComponent* H
 		S->RegisterComponent();
 		S->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 		Box = Mesh->GetBounds().GetBox();
+		// A rig made Z-up and stood up by a node above its root (Rocketbox's Bip01) comes in lying down, the node's turn being dropped: the long axis of
+		// a person is taken for the way up, and the model is turned to stand on it
+		{
+			FVector Ex = Box.GetExtent();
+			int32 Ax = Ex.X >= Ex.Y && Ex.X >= Ex.Z ? 0 : Ex.Y >= Ex.Z ? 1 : 2;
+			if (Ax != 2)
+			{
+				FVector Up = FVector::ZeroVector;
+				Up[Ax] = FMath::Abs(Box.Max[Ax]) >= FMath::Abs(Box.Min[Ax]) ? 1.0 : -1.0;
+				FQuat Fix = FQuat::FindBetweenNormals(Up, FVector::UpVector);
+				S->SetRelativeRotation(Fix);
+				FBox Turned(ForceInit);
+				for (int32 K = 0; K < 8; K++) Turned += Fix.RotateVector(FVector(K & 1 ? Box.Max.X : Box.Min.X, K & 2 ? Box.Max.Y : Box.Min.Y, K & 4 ? Box.Max.Z : Box.Min.Z));
+				Box = Turned;
+			}
+		}
 		Comp = S;
 	}
 	else
@@ -131,7 +145,7 @@ public:
 		{
 			UglTFRuntimeAsset* Asset = Cast<UglTFRuntimeAsset>(Mi->C.Get());
 			UAnimSequence* Seq = nullptr;
-			if (Asset) { FglTFRuntimeSkeletalAnimationConfig Ac; Seq = Asset->LoadSkeletalAnimationByName(S->GetSkeletalMeshAsset(), Want, Ac); if (Seq) Rt.Keep.Add(Seq); }
+			if (Asset) { FglTFRuntimeSkeletalAnimationConfig Ac; Ac.bRootMotion = true; /* keeps the rig's root turn (a Z-up biped under a Y-up root), as the other engines do */ Seq = Asset->LoadSkeletalAnimationByName(S->GetSkeletalMeshAsset(), Want, Ac); if (Seq) Rt.Keep.Add(Seq); }
 			if (!Seq) { R.Set(TEXT("playing"), AceJ::B(false)); return; }
 			S->SetAnimation(Seq);
 			I.D[2] = 1;
@@ -282,8 +296,7 @@ public:
 	static UStaticMesh* LoadMesh(UAceSubsystem& Rt, const FString& Src)
 	{
 		FglTFRuntimeConfig Cfg;
-		Cfg.TransformBaseType = EglTFRuntimeTransformBaseType::BasisMatrix;
-		Cfg.BasisVectorMatrix.XAxis = FVector(0, 1, 0); Cfg.BasisVectorMatrix.YAxis = FVector(0, 0, 1); Cfg.BasisVectorMatrix.ZAxis = FVector(-1, 0, 0);
+		Cfg.TransformBaseType = EglTFRuntimeTransformBaseType::Default;
 		Cfg.SceneScale = 100.0f;
 		UglTFRuntimeAsset* A = UglTFRuntimeFunctionLibrary::glTFLoadAssetFromFilename(Rt.Resolve(Src), false, Cfg);
 		if (!A) return nullptr;

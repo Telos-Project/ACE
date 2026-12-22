@@ -89,7 +89,7 @@ void AceDriveTick(UAceSubsystem& Rt)
 		if (AceJ::Has(S, TEXT("shot")))
 		{
 			FString P = AceJ::Str(S, TEXT("shot"), TEXT("shot.png"));
-			FScreenshotRequest::RequestScreenshot(P, false, false);
+			FScreenshotRequest::RequestScreenshot(P, true, false);
 			continue;
 		}
 		if (AceJ::Has(S, TEXT("quit"))) { Finish(Rt, D); return; }

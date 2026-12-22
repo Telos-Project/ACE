@@ -221,6 +221,9 @@ func character_update(runtime, instance: Dictionary, delta: float) -> void:
 	body.move_and_slide()
 
 	object["told"] = body.global_position
+
+	## The entity goes where the body got to (what the document wrote is only where it was put).
+	node.global_position = body.global_position
 	_report(runtime, instance, body, true)
 
 

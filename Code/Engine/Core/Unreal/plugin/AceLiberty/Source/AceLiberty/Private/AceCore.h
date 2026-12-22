@@ -253,6 +253,7 @@ public:
 	UFUNCTION() void OnHit(UPrimitiveComponent* HitComp, AActor* Other, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit);
 
 	/** The entity tree is gathered again at the start of a frame when this is set: by a new external package, or a document change that added or removed something. */
+	float PrevMx = 0, PrevMy = 0; bool PointerSeen = false;
 	bool bCollect = true;
 	void Collect();
 

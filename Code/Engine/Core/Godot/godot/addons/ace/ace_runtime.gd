@@ -316,6 +316,9 @@ func _testing() -> void:
 			"frames": frame,
 			"median_ms": sorted[sorted.size() / 2] if sorted.size() > 0 else 0,
 			"parts_ms_per_frame": _laps.keys().reduce(func(a, k): a[k] = snappedf(_laps[k] / maxf(1.0, frame - 60), 0.01); return a, {}),
+			"max_ms": sorted[sorted.size() - 1] if sorted.size() > 0 else 0,
+			"p99_ms": sorted[int(sorted.size() * 0.99)] if sorted.size() > 0 else 0,
+			"slow_frames": sorted.filter(func(t): return t > 100.0).size(),
 			"mean_ms": (_times.reduce(func(a, b): return a + b, 0.0) / maxf(1.0, _times.size())),
 			"errors": errors.slice(0, 40)
 		}, "\t"))
@@ -1470,6 +1473,18 @@ func tags_of(entity_key: String) -> Array:
 			_tags_by_key[record["key"]] = record.get("tags", [])
 
 	return _tags_by_key.get(entity_key, [])
+
+
+## How high the terrain is at a place, or null where there is none.
+func ground_height(x: float, z: float) -> Variant:
+	for key in terrains.keys():
+		var held = terrains[key]
+		var there = terrain.height_at(held, held["holder"].global_position, x, z)
+
+		if there != null:
+			return there
+
+	return null
 
 
 ## The way the ground faces at a place, from the terrain under it, or null.

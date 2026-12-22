@@ -7,6 +7,11 @@
 #include "Components/SpotLightComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Widgets/Images/SImage.h"
+#include "Styling/SlateBrush.h"
 #include "Engine/TextureCube.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Camera/CameraComponent.h"
@@ -18,6 +23,12 @@
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "Modules/ModuleManager.h"
+#include "Widgets/Text/STextBlock.h"
+#include "Widgets/Layout/SConstraintCanvas.h"
+#include "Widgets/Layout/SBox.h"
+#include "Styling/CoreStyle.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Engine.h"
 
 void AceMakeOpsPhysics(TArray<TSharedPtr<FAceOp>>& Out);
 void AceMakeOpsMisc(TArray<TSharedPtr<FAceOp>>& Out);
@@ -87,6 +98,14 @@ public:
 			F->SetFogInscatteringColor(AceCv::Color(AceJ::Get(Fog, TEXT("color")), FLinearColor(0.5f, 0.6f, 0.7f)));
 		}
 		else if (F) F->SetVisibility(false);
+		// a sky to look at: the atmosphere of the planet, lit by the directional light (the document's own cubemap is not read yet)
+		if (R.Has(TEXT("background")) && !Rt.Assets.Contains(TEXT("sky")))
+		{
+			USkyAtmosphereComponent* A = NewObject<USkyAtmosphereComponent>(Rt.Holder);
+			A->SetupAttachment(Rt.Holder->GetRootComponent());
+			A->RegisterComponent();
+			Rt.Assets.Add(TEXT("sky"), A);
+		}
 	}
 };
 
@@ -316,12 +335,90 @@ public:
 
 // ---------------------------------------------------------------- text
 
+// Text that is on the screen (the entity's `space` is "screen") is drawn by Slate over the picture, as a share of it: the entity's x and y are where, the text's `size` is a line's height
+struct FScreenText
+{
+	TSharedPtr<SConstraintCanvas> Canvas;
+	TSharedPtr<STextBlock> Block;
+	TSharedPtr<SBox> Box;
+};
+
+// Whether the text is fixed to the picture, by its entity or one above it: "screen" (x and y are shares of it) or "camera" (metres in front of the viewer, which is
+// worked out to a place on the picture as it would be seen)
+static bool AceHud(const FAceRec& R, FString& Space, FAceEnt*& Holder)
+{
+	for (FAceEnt* E = R.Ent; E; E = E->Parent)
+	{
+		FString Sp;
+		if (E->Data.IsValid() && E->Data->TryGetStringField(TEXT("space"), Sp) && (Sp == TEXT("screen") || Sp == TEXT("camera"))) { Space = Sp; Holder = E; return true; }
+	}
+	return false;
+}
+
+static double AceUniformScale(const FObj& D)
+{
+	FVal Sv = AceJ::Get(D, TEXT("scale")); double A[3];
+	if (Sv.IsValid() && Sv->Type == EJson::Number) return Sv->AsNumber();
+	return AceJ::Vec(Sv, 3, A) ? A[1] : 1.0;
+}
+
 class FTextOp : public FAceOp
 {
 public:
 	virtual FString Type() const override { return TEXT("text"); }
+	void ApplyScreen(UAceSubsystem& Rt, FAceRec& R, FAceInst& I)
+	{
+		TSharedPtr<FScreenText> S = StaticCastSharedPtr<FScreenText>(I.Task);
+		if (!S.IsValid() || !GEngine || !GEngine->GameViewport) return;
+		FVector2D Vp; GEngine->GameViewport->GetViewportSize(Vp);
+		if (Vp.X < 1 || Vp.Y < 1) return;
+		FString Text = R.ContentText();
+		double Size = R.Num(TEXT("size"), 0.05), Wrap = R.Num(TEXT("width"), 0);
+		FString Anchor = R.Str(TEXT("anchor"), TEXT("center")), Align = R.Str(TEXT("align"), TEXT("center"));
+		FString Space; FAceEnt* Holder = nullptr; AceHud(R, Space, Holder);
+		double At[3] = { 0.5, 0.5, 0 }; AceJ::Vec(AceJ::Get(R.Ent->Data, TEXT("position")), 3, At);
+		double Share = Size, WrapShare = Wrap;
+		if (Space == TEXT("camera") && Rt.View)
+		{
+			// where a point of the entity's, on the plane of its holder in front of the viewer, comes on the picture
+			double HP[3] = { 0, 0, 0 }; AceJ::Vec(AceJ::Get(Holder->Data, TEXT("position")), 3, HP);
+			double Sc = AceUniformScale(Holder->Data);
+			double Rel[3] = { HP[0], HP[1], HP[2] };
+			if (Holder != R.Ent) { Rel[0] += Sc * At[0]; Rel[1] += Sc * At[1]; Rel[2] += Sc * At[2]; } else Sc = 1;
+			double D = FMath::Max(0.01, -Rel[2]);
+			double Tv = FMath::Tan(Rt.View->GetCameraComponent()->FieldOfView * PI / 360.0), Asp = Vp.X / Vp.Y;
+			At[0] = 0.5 + Rel[0] / (D * 2 * Tv * Asp); At[1] = 0.5 + Rel[1] / (D * 2 * Tv);
+			Share = Size * Sc / (D * 2 * Tv); WrapShare = Wrap * Sc / (D * 2 * Tv * Asp);
+		}
+		double Ax = Anchor.Contains(TEXT("left")) ? 0 : Anchor.Contains(TEXT("right")) ? 1 : 0.5, Ay = Anchor.Contains(TEXT("top")) ? 0 : Anchor.Contains(TEXT("bottom")) ? 1 : 0.5;
+		FLinearColor Col = AceCv::Color(AceJ::Get(R.Data, TEXT("color")), FLinearColor::White);
+		S->Block->SetText(FText::FromString(Text));
+		S->Block->SetColorAndOpacity(FSlateColor(Col));
+		S->Block->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", FMath::Max(6, FMath::RoundToInt(Share * Vp.Y * 0.9))));
+		S->Block->SetJustification(Align == TEXT("left") ? ETextJustify::Left : Align == TEXT("right") ? ETextJustify::Right : ETextJustify::Center);
+		S->Block->SetWrapTextAt(WrapShare > 0 ? (float)(WrapShare * Vp.X) : 0.f);
+		S->Block->SetShadowOffset(FVector2D(1, 1));
+		S->Block->SetShadowColorAndOpacity(FLinearColor(0, 0, 0, 0.8f));
+		S->Canvas->ClearChildren();
+		S->Canvas->AddSlot().Anchors(FAnchors((float)At[0], (float)(1 - At[1]))).Alignment(FVector2D(Ax, Ay)).AutoSize(true).Offset(FMargin(0))[S->Box.ToSharedRef()];
+		S->Canvas->SetVisibility(Rt.EntOn(R.Ent) ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+		int Lines = 1; for (TCHAR C : Text) if (C == '\n') Lines++;
+		R.Set(TEXT("lines"), AceJ::N(Lines)); R.Set(TEXT("loaded"), AceJ::B(true));
+	}
 	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
 	{
+		FString HudSpace; FAceEnt* HudHolder = nullptr;
+		if (AceHud(R, HudSpace, HudHolder) && GEngine && GEngine->GameViewport)
+		{
+			TSharedPtr<FScreenText> S = MakeShared<FScreenText>();
+			S->Block = SNew(STextBlock);
+			S->Box = SNew(SBox)[S->Block.ToSharedRef()];
+			S->Canvas = SNew(SConstraintCanvas);
+			GEngine->GameViewport->AddViewportWidgetContent(S->Canvas.ToSharedRef(), 30);
+			I.Task = S;
+			ApplyScreen(Rt, R, I);
+			return;
+		}
 		UTextRenderComponent* T = NewObject<UTextRenderComponent>(Rt.Holder);
 		T->SetupAttachment(Rt.NodeOf(R.Ent));
 		T->RegisterComponent();
@@ -331,10 +428,15 @@ public:
 		I.A = T;
 		Apply(R, T);
 	}
-	virtual void Change(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override { Apply(R, Cast<UTextRenderComponent>(I.A.Get())); }
-	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override { if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent(); }
+	virtual void Change(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override { if (I.Task.IsValid()) ApplyScreen(Rt, R, I); else Apply(R, Cast<UTextRenderComponent>(I.A.Get())); }
+	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override
+	{
+		if (TSharedPtr<FScreenText> S = StaticCastSharedPtr<FScreenText>(I.Task)) { if (GEngine && GEngine->GameViewport && S->Canvas.IsValid()) GEngine->GameViewport->RemoveViewportWidgetContent(S->Canvas.ToSharedRef()); I.Task.Reset(); }
+		if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent();
+	}
 	virtual void Update(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
 	{
+		if (I.Task.IsValid()) { ApplyScreen(Rt, R, I); return; }
 		UTextRenderComponent* T = Cast<UTextRenderComponent>(I.A.Get());
 		if (!T) return;
 		bool On = Rt.EntOn(R.Ent);
@@ -370,12 +472,58 @@ public:
 
 // ---------------------------------------------------------------- camera and light
 
+// A camera that draws into part of the display (`viewport`, a map in a corner) is seen by a capture of the scene into a picture, laid over the main one
+struct FInset
+{
+	TSharedPtr<SConstraintCanvas> Canvas;
+	TSharedPtr<FSlateBrush> Brush;
+	TObjectPtr<UTextureRenderTarget2D> Target;
+};
+
+static bool AceInsetRegion(const FAceRec& R, double V[4])
+{
+	if (!AceJ::Vec(AceJ::Get(R.Data, TEXT("viewport")), 4, V)) return false;
+	return !(V[0] <= 0 && V[1] <= 0 && V[2] >= 1 && V[3] >= 1);
+}
+
 class FCameraOp : public FAceOp
 {
 public:
 	virtual FString Type() const override { return TEXT("camera"); }
+	void MakeInset(UAceSubsystem& Rt, FAceRec& R, FAceInst& I, const double V[4])
+	{
+		FVector2D Vp(1280, 720);
+		if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Vp);
+		int32 W = FMath::Clamp((int32)(V[2] * Vp.X), 128, 1024), H = FMath::Clamp((int32)(V[3] * Vp.Y), 128, 1024);
+		UTextureRenderTarget2D* T = NewObject<UTextureRenderTarget2D>(Rt.Holder);
+		T->InitCustomFormat(W, H, PF_B8G8R8A8, false);
+		T->UpdateResourceImmediate(true);
+		Rt.Keep.Add(T);
+		USceneCaptureComponent2D* Cap = NewObject<USceneCaptureComponent2D>(Rt.Holder);
+		Cap->SetupAttachment(Rt.NodeOf(R.Ent));
+		Cap->TextureTarget = T;
+		Cap->bCaptureEveryFrame = true; Cap->bCaptureOnMovement = false;
+		Cap->CaptureSource = SCS_FinalColorLDR;
+		bool Ortho = R.Str(TEXT("projection"), TEXT("perspective")) == TEXT("orthographic");
+		Cap->ProjectionType = Ortho ? ECameraProjectionMode::Orthographic : ECameraProjectionMode::Perspective;
+		if (Ortho) Cap->OrthoWidth = (float)(R.Num(TEXT("size"), 10) * 100.0 * ((V[2] * Vp.X) / FMath::Max(1.0, V[3] * Vp.Y)));
+		else Cap->FOVAngle = (float)(R.Num(TEXT("fov"), 1.05) * 180.0 / PI);
+		Cap->RegisterComponent();
+		I.B = Cap;
+		TSharedPtr<FInset> In = MakeShared<FInset>();
+		In->Target = T;
+		In->Brush = MakeShared<FSlateBrush>();
+		In->Brush->SetResourceObject(T);
+		In->Brush->ImageSize = FVector2D(W, H);
+		In->Canvas = SNew(SConstraintCanvas);
+		In->Canvas->AddSlot().Anchors(FAnchors((float)V[0], (float)(1 - V[1] - V[3]), (float)(V[0] + V[2]), (float)(1 - V[1]))).Offset(FMargin(0))[SNew(SImage).Image(In->Brush.Get())];
+		if (GEngine && GEngine->GameViewport) GEngine->GameViewport->AddViewportWidgetContent(In->Canvas.ToSharedRef(), 10 + (int32)R.Num(TEXT("order"), 0));
+		I.Task = In;
+	}
 	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
 	{
+		double V[4];
+		if (AceInsetRegion(R, V)) MakeInset(Rt, R, I, V);
 		UCameraComponent* C = NewObject<UCameraComponent>(Rt.Holder);
 		C->SetupAttachment(Rt.NodeOf(R.Ent));
 		C->RegisterComponent();
@@ -385,7 +533,12 @@ public:
 		R.Set(TEXT("supported"), MakeShared<FJsonValueArray>(TArray<FVal>())); R.Set(TEXT("presenting"), AceJ::B(false));
 	}
 	virtual void Change(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override { Apply(R, Cast<UCameraComponent>(I.A.Get())); }
-	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override { if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent(); }
+	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override
+	{
+		if (TSharedPtr<FInset> In = StaticCastSharedPtr<FInset>(I.Task)) { if (GEngine && GEngine->GameViewport && In->Canvas.IsValid()) GEngine->GameViewport->RemoveViewportWidgetContent(In->Canvas.ToSharedRef()); I.Task.Reset(); }
+		if (UObject* B = I.B.Get()) Cast<UActorComponent>(B)->DestroyComponent();
+		if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent();
+	}
 	void Apply(FAceRec& R, UCameraComponent* C)
 	{
 		bool Ortho = R.Str(TEXT("projection"), TEXT("perspective")) == TEXT("orthographic");
@@ -397,6 +550,12 @@ public:
 	{
 		UCameraComponent* C = Cast<UCameraComponent>(I.A.Get());
 		if (!C) return;
+		if (I.Task.IsValid())
+		{
+			// an inset is not the view
+			if (TSharedPtr<FInset> In = StaticCastSharedPtr<FInset>(I.Task)) In->Canvas->SetVisibility(Rt.EntOn(R.Ent) ? EVisibility::HitTestInvisible : EVisibility::Collapsed);
+			return;
+		}
 		if (!Rt.EntOn(R.Ent)) { if (Rt.MainCameraKey == R.Key) { Rt.MainCamera = nullptr; Rt.MainCameraKey.Empty(); } return; }
 		// the first of the cameras that are switched on, by order, is the view
 		double Order = R.Num(TEXT("order"), 0);
@@ -442,7 +601,7 @@ public:
 		double Inten = R.Num(TEXT("intensity"), 1);
 		if (ULightComponent* Lc = Cast<ULightComponent>(L)) Lc->SetLightColor(Col);
 		if (USkyLightComponent* S = Cast<USkyLightComponent>(L)) { S->SetIntensity((float)(Inten * 1.2)); S->SetLowerHemisphereColor(Col * 0.5f); S->RecaptureSky(); return; }
-		if (UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(L)) { D->SetIntensity((float)(Inten * 3.0)); D->SetCastShadows(R.Has(TEXT("shadow"))); return; }
+		if (UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(L)) { D->SetAtmosphereSunLight(true); D->SetIntensity((float)(Inten * 1.8)); D->SetCastShadows(R.Has(TEXT("shadow"))); return; }
 		if (USpotLightComponent* Sp = Cast<USpotLightComponent>(L)) { Sp->SetOuterConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI)); Sp->SetInnerConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI * 0.7)); }
 		if (UPointLightComponent* P = Cast<UPointLightComponent>(L))
 		{
