@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ensureDeps } from "./deps.mjs";
+import { ensureDeps, ensureGltf, gltfDir } from "./deps.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const plugin = path.resolve(here, "..", "plugin", "AceLiberty");
 const args = process.argv.slice(2);
@@ -20,6 +20,7 @@ const w = (p, s) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.wri
 
 async function build() {
 	await ensureDeps();
+	await ensureGltf();
 	const engine = opt("--engine", DEFAULT_ENGINE);
 	const [gameDir, outDir] = args.map(a => path.resolve(a));
 	if (!gameDir || !outDir) throw new Error("usage: build <gameDir> <outDir>");
@@ -28,7 +29,7 @@ async function build() {
 	w(path.join(proj, name + ".uproject"), JSON.stringify({
 		FileVersion: 3, EngineAssociation: "", Category: "", Description: "",
 		Modules: [{ Name: name, Type: "Runtime", LoadingPhase: "Default" }],
-		Plugins: [{ Name: "AceLiberty", Enabled: true }, { Name: "ProceduralMeshComponent", Enabled: true }]
+		Plugins: [{ Name: "AceLiberty", Enabled: true }, { Name: "glTFRuntime", Enabled: true }, { Name: "ProceduralMeshComponent", Enabled: true }]
 	}, null, "\t"));
 	const target = (t, type) => `using UnrealBuildTool;\nusing System.Collections.Generic;\npublic class ${t} : TargetRules\n{\n\tpublic ${t}(TargetInfo Target) : base(Target)\n\t{\n\t\tType = TargetType.${type};\n\t\tDefaultBuildSettings = BuildSettingsVersion.Latest;\n\t\tIncludeOrderVersion = EngineIncludeOrderVersion.Latest;\n\t\tExtraModuleNames.Add("${name}");\n\t}\n}\n`;
 	w(path.join(proj, "Source", name + ".Target.cs"), target(name + "Target", "Game").replace(`class ${name}Target`, `class ${name}Target`));
@@ -38,7 +39,9 @@ async function build() {
 	w(path.join(proj, "Config", "DefaultEngine.ini"), "[/Script/EngineSettings.GameMapsSettings]\nGameDefaultMap=/Engine/Maps/Entry.Entry\nEditorStartupMap=/Engine/Maps/Entry.Entry\n\n[/Script/Engine.RendererSettings]\nr.DefaultFeature.AutoExposure=False\nr.DefaultFeature.MotionBlur=False\nr.Shadow.Virtual.Enable=0\nr.DynamicGlobalIlluminationMethod=0\nr.ReflectionMethod=2\nr.Lumen.Reflections.Allow=0\nr.AntiAliasingMethod=1\n\n[/Script/Engine.Engine]\n+ActiveGameNameRedirects=(OldGameName=\"TP_Blank\",NewGameName=\"/Script/AceDemo\")\n");
 	w(path.join(proj, "Config", "DefaultGame.ini"), "[/Script/EngineSettings.GeneralProjectSettings]\nProjectID=0A1C6E5B4B7B4D9A9D3E5F21AC3E0001\n");
 	fs.rmSync(path.join(proj, "Plugins", "AceLiberty"), { recursive: true, force: true });
-	copy(plugin, path.join(proj, "Plugins", "AceLiberty"));
+	fs.cpSync(plugin, path.join(proj, "Plugins", "AceLiberty"), { recursive: true, force: true, filter: p => !p.startsWith(gltfDir) });
+	fs.rmSync(path.join(proj, "Plugins", "glTFRuntime"), { recursive: true, force: true });
+	copy(gltfDir, path.join(proj, "Plugins", "glTFRuntime"));
 	const game = path.join(outDir, "game");
 	fs.rmSync(game, { recursive: true, force: true });
 	fs.mkdirSync(game, { recursive: true });

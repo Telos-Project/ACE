@@ -27,7 +27,7 @@ namespace Ace.Editor
 			var gs = AssetDatabase.LoadAssetAtPath<UnityEngine.Object>("ProjectSettings/GraphicsSettings.asset");
 			var so = new SerializedObject(gs);
 			var list = so.FindProperty("m_AlwaysIncludedShaders");
-			foreach (var n in new[] { "Standard", "Sprites/Default", "Unlit/Texture", "Unlit/Color", "Legacy Shaders/Particles/Additive", "Legacy Shaders/Particles/Alpha Blended", "Legacy Shaders/Diffuse", "Nature/Terrain/Standard" })
+			foreach (var n in new[] { "Standard", "Sprites/Default", "Unlit/Texture", "Unlit/Color", "Legacy Shaders/Particles/Additive", "Legacy Shaders/Particles/Alpha Blended", "Legacy Shaders/Diffuse", "Nature/Terrain/Standard", "Shader Graphs/glTF-pbrMetallicRoughness", "Shader Graphs/glTF-unlit", "Shader Graphs/glTF-pbrSpecularGlossiness", "glTF/PbrMetallicRoughness", "glTF/Unlit", "glTF/PbrSpecularGlossiness" })
 			{
 				var sh = Shader.Find(n);
 				if (sh == null) { Debug.LogWarning("[ace] no shader " + n); continue; }

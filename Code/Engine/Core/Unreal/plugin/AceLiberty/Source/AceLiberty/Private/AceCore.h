@@ -26,6 +26,10 @@ namespace AceJ
 	FObj Parse(const FString& Text);
 	FVal ParseValue(const FString& Text);
 	FString Write(const FObj& O);
+	/** The same, straight to UTF-8 and much faster: for what is handed to the script engine. */
+	void WriteUtf8(const FObj& O, TArray<ANSICHAR>& Out);
+	/** Set by Merge when it added or removed a key, or changed what the entity tree is read from; clear it before a merge to test. */
+	extern bool MergeStructural;
 	FString Write(const FVal& V);
 	FVal Get(const FObj& O, const FString& K);
 	FObj Obj(const FObj& O, const FString& K);
@@ -123,6 +127,10 @@ public:
 	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) {}
 };
 
+bool AceLoadModel(UAceSubsystem& Rt, FAceRec& R, FAceInst& I, class USceneComponent* Host, const FString& Source);
+TSharedPtr<FAceOp> AceMakeAnimationOp();
+TSharedPtr<FAceOp> AceMakeScatterOp();
+
 // ---------------------------------------------------------------- shapes
 
 struct FAceGeom
@@ -217,6 +225,10 @@ public:
 	TMap<FString, FString> LastTf;
 	TMap<FString, TWeakObjectPtr<UPrimitiveComponent>> Prims;   // the shape that stands for an entity in the physics world
 	TMap<FString, FVector> PrimOffset;
+	/** How many times a body has been switched off and on again: a joint is made again after one. */
+	TMap<FString, int32> Toggles;
+	/** The collision responses of a body that is switched off (it ignores everything, and is put back as it was). */
+	TMap<FString, FCollisionResponseContainer> SavedResponses;
 	TMap<FString, TArray<FVal>> Contacts;
 	TSet<FString> Grounded;
 	TMap<FString, TSharedPtr<FAcePix>> PixCache;
@@ -240,6 +252,8 @@ public:
 	void PlaceInView(FAceEnt* E, USceneComponent* N, const FString& Space);
 	UFUNCTION() void OnHit(UPrimitiveComponent* HitComp, AActor* Other, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit);
 
+	/** The entity tree is gathered again at the start of a frame when this is set: by a new external package, or a document change that added or removed something. */
+	bool bCollect = true;
 	void Collect();
 
 private:

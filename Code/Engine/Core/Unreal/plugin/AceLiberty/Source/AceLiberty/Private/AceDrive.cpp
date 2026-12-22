@@ -64,7 +64,7 @@ void AceDriveTick(UAceSubsystem& Rt)
 		{
 			FAceEnt** E = Rt.EntByKey.Find(AceJ::Str(S, TEXT("set"), TEXT("")));
 			if (!E) { UE_LOG(LogTemp, Warning, TEXT("[ace] drive: no entity %s"), *AceJ::Str(S, TEXT("set"), TEXT(""))); }
-			else { FVal Dv = AceJ::Clone(AceJ::Get(S, TEXT("data"))); if (Dv.IsValid() && Dv->Type == EJson::Object) AceJ::Merge((*E)->Data, Dv->AsObject()); }
+			else { FVal Dv = AceJ::Clone(AceJ::Get(S, TEXT("data"))); if (Dv.IsValid() && Dv->Type == EJson::Object) { AceJ::MergeStructural = false; AceJ::Merge((*E)->Data, Dv->AsObject()); if (AceJ::MergeStructural) Rt.bCollect = true; } }
 			continue;
 		}
 		if (AceJ::Has(S, TEXT("key")))

@@ -117,10 +117,10 @@ void UAceSubsystem::Tick(float DeltaTime)
 	{ TFunction<void()> F; while (Late.Dequeue(F)) F(); }
 	ReadKeys();
 	WriteReserved(Delta); Mark(TEXT("reserved"));
-	Collect(); Mark(TEXT("collect"));
+	if (bCollect) { bCollect = false; Collect(); }
+	Mark(TEXT("collect"));
 	if (Frame == 1) Js->Run(TEXT("start"));
 	Js->Run(TEXT("update")); Mark(TEXT("script"));
-	Collect(); Mark(TEXT("collect"));
 	Reconcile(); Mark(TEXT("reconcile"));
 	for (FAceEnt* E : Ents) WriteEntityState(E);
 	for (TSharedPtr<FAceOp>& Op : Ops)
@@ -297,7 +297,7 @@ void UAceSubsystem::Locate(const FString& Location, const FString& Key, const FO
 		FString Text;
 		FObj Parsed;
 		if (FFileHelper::LoadFileToString(Text, *Resolve(Location))) Parsed = AceJ::Parse(Text);
-		if (Parsed.IsValid()) { Into->SetObjectField(Key, Parsed); Refs[Location] = TEXT("loaded"); }
+		if (Parsed.IsValid()) { Into->SetObjectField(Key, Parsed); Refs[Location] = TEXT("loaded"); bCollect = true; }
 		else Refs[Location] = TEXT("failed");
 		return;
 	}

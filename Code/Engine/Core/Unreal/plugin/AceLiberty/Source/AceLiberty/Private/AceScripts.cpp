@@ -109,7 +109,9 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 	FString HelperText;
 	for (FAceRec* H : Helpers) if (!H->ContentText().IsEmpty()) HelperText += H->ContentText() + TEXT("\n");
 
-	FString Text; bool Dirty = true, HaveText = false;
+	double Lap0 = FPlatformTime::Seconds();
+	auto Lap = [&](const TCHAR* K) { double T = FPlatformTime::Seconds(); Rt.Prof.FindOrAdd(K) += (T - Lap0) * 1000.0; Lap0 = T; };
+	TArray<ANSICHAR> Text; bool Dirty = true, HaveText = false;
 	JSValue State = JS_UNDEFINED; bool HaveState = false;
 	if (Again && !JS_IsUndefined(Impl->Kept)) { State = JS_DupValue(Ctx, Impl->Kept); HaveState = true; }
 
@@ -126,13 +128,13 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 			JSValue Arg;
 			if (Input == TEXT("object"))
 			{
-				if (!HaveState) { JSValue S = Impl->Str(AceJ::Write(Rt.Root)); State = JS_Call(Ctx, Impl->FnParse, JS_UNDEFINED, 1, &S); JS_FreeValue(Ctx, S); HaveState = true; }
+				if (!HaveState) { AceJ::WriteUtf8(Rt.Root, Text); Lap(TEXT("js.write")); JSValue S = JS_NewStringLen(Ctx, Text.GetData(), Text.Num()); State = JS_Call(Ctx, Impl->FnParse, JS_UNDEFINED, 1, &S); JS_FreeValue(Ctx, S); HaveState = true; Lap(TEXT("js.parse")); }
 				Arg = JS_DupValue(Ctx, State);
 			}
 			else
 			{
-				if (!HaveText || Dirty) { Text = AceJ::Write(Rt.Root); Dirty = false; HaveText = true; }
-				Arg = Impl->Str(Text);
+				if (!HaveText || Dirty) { AceJ::WriteUtf8(Rt.Root, Text); Dirty = false; HaveText = true; Lap(TEXT("js.write")); }
+				Arg = JS_NewStringLen(Ctx, Text.GetData(), Text.Num());
 			}
 			JSValue Fn = Impl->Compile(Key, HelperText + R->ContentText());
 			if (JS_IsException(Fn)) { HasErr = true; Err = Impl->Exception(); JS_FreeValue(Ctx, Arg); break; }
@@ -141,13 +143,17 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 			JSValue PathObj = JS_Call(Ctx, Impl->FnParse, JS_UNDEFINED, 1, &PathJs);
 			JS_FreeValue(Ctx, PathJs);
 			JSValue Args[2] = { Arg, PathObj };
+			Lap(TEXT("js.prep"));
 			JSValue Ret = JS_Call(Ctx, Fn, JS_UNDEFINED, 2, Args);
+			Lap(TEXT("js.call"));
 			JS_FreeValue(Ctx, Arg); JS_FreeValue(Ctx, PathObj);
 			if (JS_IsException(Ret)) { HasErr = true; Err = Impl->Exception(); break; }
 			FString PatchText;
 			if (JS_IsString(Ret)) PatchText = Impl->ToStr(Ret);
 			else if (!JS_IsUndefined(Ret) && !JS_IsNull(Ret)) { JSValue S = JS_Call(Ctx, Impl->FnStr, JS_UNDEFINED, 1, &Ret); PatchText = Impl->ToStr(S); JS_FreeValue(Ctx, S); }
 			JS_FreeValue(Ctx, Ret);
+			Lap(TEXT("js.ret"));
+			bool Structural = true;
 			if (!PatchText.IsEmpty())
 			{
 				FObj Patch = AceJ::Parse(PatchText);
@@ -161,7 +167,9 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 					}
 					else
 					{
+						AceJ::MergeStructural = false;
 						AceJ::Merge(Rt.Root, Patch);
+						Structural = AceJ::MergeStructural;
 						if (HaveState)
 						{
 							JSValue S = Impl->Str(PatchText);
@@ -173,7 +181,9 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 						}
 					}
 					Dirty = true;
-					Rt.Collect();
+					Lap(TEXT("js.patch"));
+					if (Structural) Rt.Collect();
+					Lap(TEXT("js.collect"));
 				}
 			}
 		} while (false);

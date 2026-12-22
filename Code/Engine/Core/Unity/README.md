@@ -30,4 +30,6 @@ Fetched automatically from nuget.org the first time `build` (or the compile chec
 | [Jint](https://github.com/sebastienros/jint) | 4.2.2 | Running the document's JavaScript scripts | BSD-2-Clause |
 | [Acornima](https://github.com/adams85/acornima) | 1.1.1 | JavaScript parser used by Jint | BSD-3-Clause |
 
+The exporter also adds [glTFast](https://github.com/atteneder/glTFast) 6.0.0 (`com.unity.cloud.gltfast`, Apache-2.0) to the project's package manifest; Unity downloads it from its own registry. It reads glTF/GLB models (`mesh` with `source`, `scatter`) and their animation. Without it the package still builds, but models are not shown.
+
 If you use the package without the exporter, place `Jint.dll` and `Acornima.dll` (netstandard2.0 builds) in that folder yourself.

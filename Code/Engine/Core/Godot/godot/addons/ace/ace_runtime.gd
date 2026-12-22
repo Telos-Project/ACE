@@ -6,6 +6,7 @@
 extends Node3D
 
 const AceDocument = preload("res://addons/ace/ace_document.gd")
+const AceDrive = preload("res://addons/ace/ace_drive.gd")
 const AceOperators = preload("res://addons/ace/ace_operators.gd")
 const AceScripts = preload("res://addons/ace/ace_scripts.gd")
 const AceShaders = preload("res://addons/ace/ace_shaders.gd")
@@ -77,6 +78,8 @@ var _released: Dictionary = {}
 var _previous_keys: Dictionary = {}
 var _pointer: Dictionary = {"x": 0.5, "y": 0.5, "dx": 0.0, "dy": 0.0, "wheel": 0.0}
 var _pointer_buttons: Array = []
+var _drive = null
+var _spent: float = 0.0
 
 
 func _ready() -> void:
@@ -122,6 +125,12 @@ func _ready() -> void:
 		return
 
 	data = parsed
+
+	if OS.get_environment("ACE_DRIVE") != "":
+		_drive = AceDrive.new()
+
+		if not _drive.begin(OS.get_environment("ACE_DRIVE")):
+			_drive = null
 
 	set_process(true)
 	set_process_input(true)
@@ -189,6 +198,7 @@ func _process(delta: float) -> void:
 		_run_scripts("start")
 
 	_run_scripts("update")
+	_run_steps(delta)
 	_lap("scripts")
 
 	_reconcile()
@@ -246,6 +256,9 @@ func _lap(part: String) -> void:
 
 
 func _testing() -> void:
+	if _drive != null:
+		_drive.tick(self)
+
 	var now = Time.get_ticks_usec()
 
 	if _clock != 0:
@@ -1233,6 +1246,7 @@ func _update_one(instance: Dictionary) -> void:
 			"obstacle": solids.obstacle_update(self, instance)
 			"character": solids.character_update(self, instance, get_process_delta_time())
 			"query": _update_query(instance)
+			"planet": _ops.planet_update(self, instance)
 			"audio":
 				var player = instance["object"].get("player")
 				if player != null:
@@ -1834,6 +1848,20 @@ func _reflect() -> void:
 
 # ------------------------------------------------------------------- scripts
 
+## The scripts of the fixed step (2.2.5): as many times as the step, `world.data.step` seconds, fits in the time that has gone by.
+func _run_steps(delta: float) -> void:
+	for record in resolved["components"]:
+		if record["type"] == "world" and not record["reserved"]:
+			step = maxf(0.001, float(record["data"].get("step", 1.0 / 60.0)))
+			break
+
+	_spent = minf(_spent + minf(delta, 0.25) * time_scale, step * 4.0)
+
+	while _spent >= step - 0.000000001:
+		_spent -= step
+		_run_scripts("step")
+
+
 func _run_scripts(phase: String) -> void:
 	var due = []
 
@@ -2205,6 +2233,12 @@ func _gather_keyboard(controllers: Dictionary) -> void:
 		if pair.size() == 2 and frame >= int(pair[0]) and frame < int(pair[0]) + 3 and not (pair[1] in digital):
 			digital.append(pair[1])
 			_gesture = true
+
+	if _drive != null:
+		for code in _drive.keys(self):
+			if not (code in digital):
+				digital.append(code)
+				_gesture = true
 
 	var previous: Array = _previous_keys.get("keyboard-0", [])
 

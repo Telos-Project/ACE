@@ -28,4 +28,6 @@ Fetched and built automatically the first time `build` runs (needs network acces
 |---|---|---|---|
 | [QuickJS-ng](https://github.com/quickjs-ng/quickjs) | 0.18.0 | Running the document's JavaScript scripts | MIT |
 
+The exporter also fetches [glTFRuntime](https://github.com/rdeioris/glTFRuntime) (MIT, a fixed revision) into `plugin/AceLiberty/Source/ThirdParty/glTFRuntime` and installs it into the generated project beside AceLiberty. It reads glTF/GLB models (`mesh` with `source`) and their animation. If it is not beside AceLiberty the plugin still builds, but models are not shown.
+
 If you use the plugin without the exporter, put `include/quickjs.h` and `lib/Win64/qjs.lib` (static, Release, `/MD`) in that folder yourself.

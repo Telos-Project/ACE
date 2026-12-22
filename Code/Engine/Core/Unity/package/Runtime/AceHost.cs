@@ -71,7 +71,7 @@ namespace Ace
 				{
 					var e = Rt.EntByKey.ContainsKey(J.Str(s, "set", "")) ? Rt.EntByKey[J.Str(s, "set", "")] : null;
 					if (e == null) Debug.LogWarning("[ace] drive: no entity " + J.Str(s, "set", ""));
-					else J.Merge(e.Data, (Dictionary<string, object>)J.Clone(J.Get(s, "data")));
+					else { J.MergeStructural = false; J.Merge(e.Data, (Dictionary<string, object>)J.Clone(J.Get(s, "data"))); if (J.MergeStructural) Rt.NeedCollect = true; }
 					continue;
 				}
 				if (J.Has(s, "key"))

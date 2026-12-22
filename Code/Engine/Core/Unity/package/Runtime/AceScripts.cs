@@ -14,6 +14,7 @@ namespace Ace
 		readonly Rt rt;
 		readonly Engine eng;
 		readonly JsValue fnParse, fnStr, fnMerge;
+		readonly Mirror mirror;
 		readonly Dictionary<string, KeyValuePair<string, JsValue>> compiled = new Dictionary<string, KeyValuePair<string, JsValue>>();
 
 		public Scripts(Rt rt)
@@ -39,12 +40,11 @@ namespace Ace
 			fnParse = eng.GetValue("__parse");
 			fnStr = eng.GetValue("__str");
 			fnMerge = eng.GetValue("__merge");
+			mirror = new Mirror(eng);
 		}
 
 		JsValue Call(JsValue fn, params JsValue[] args) { return eng.Invoke(fn, JsValue.Undefined, args); }
 		static JsValue S(string s) { return new JsString(s); }
-
-		JsValue kept;
 
 		/// <summary>Runs the scripts of a phase. With `again`, the state the last run left is used as it is: a fixed step that follows another in one frame sees the document the previous step left.</summary>
 		public void Run(string phase, bool again = false)
@@ -65,8 +65,10 @@ namespace Ace
 			foreach (var h in helpers) if (h.ContentText != null) hb.Append(h.ContentText).Append('\n');
 			string helperText = hb.ToString();
 
+			var lapw = Stopwatch.StartNew();
+			Action<string> lap = k => { double t = lapw.Elapsed.TotalMilliseconds; double v; rt.Prof.TryGetValue(k, out v); rt.Prof[k] = v + t; lapw.Restart(); };
 			string text = null;
-			JsValue state = again ? kept : null;
+			JsValue state = null;
 			bool dirty = false;
 			foreach (var r in scripts)
 			{
@@ -79,40 +81,46 @@ namespace Ace
 					JsValue arg;
 					if (input == "object")
 					{
-						if (state == null) state = Call(fnParse, S(Json.Write(rt.Root)));
+						if (state == null) { state = mirror.Sync(rt.Root); lap("js.sync"); rt.Prof["mirror.walk"] = mirror.WalkMs; rt.Prof["mirror.apply"] = mirror.ApplyMs; rt.Prof["mirror.sentKB"] = mirror.Sent / 1024; }
 						arg = state;
 					}
 					else
 					{
-						if (text == null || dirty) { text = Json.Write(rt.Root); dirty = false; }
+						if (text == null || dirty) { text = Json.Write(rt.Root); dirty = false; lap("js.write"); }
 						arg = S(text);
 					}
 					JsValue fn = Compile(r, helperText + r.ContentText);
 					var path = new List<object>(r.Ent.Path); path.Add(r.Name);
 					JsValue pathJs = Call(fnParse, S(Json.Write(path)));
+					lap("js.prep");
 					JsValue ret = Call(fn, arg, pathJs);
+					lap("js.call");
 					string patchText = null;
 					if (ret.IsString()) patchText = ret.AsString();
 					else if (!ret.IsUndefined() && !ret.IsNull()) patchText = Call(fnStr, ret).AsString();
+					bool structural = true;
 					if (!string.IsNullOrEmpty(patchText))
 					{
 						var parsed = Json.Parse(patchText) as Dictionary<string, object>;
 						if (parsed != null)
 						{
-							if (r.Str("output", "patch") == "override") { rt.Root.Clear(); foreach (var kv in parsed) rt.Root[kv.Key] = kv.Value; state = null; }
+							if (r.Str("output", "patch") == "override") { rt.Root.Clear(); foreach (var kv in parsed) rt.Root[kv.Key] = kv.Value; state = null; mirror.Reset(); }
 							else
 							{
+								J.MergeStructural = false;
 								J.Merge(rt.Root, parsed);
+								structural = J.MergeStructural;
 								if (state != null) Call(fnMerge, state, Call(fnParse, S(patchText)));
 							}
 							dirty = true;
-							rt.Collect();
+							lap("js.patch");
+							if (structural) rt.Collect();
+							lap("js.collect");
 						}
 					}
 				}
 				catch (Exception ex) { err = ex.Message; }
 				sw.Stop();
-				kept = state;
 				// the script's own state; it was collected before the patch, so its record may have been made again: write where the document keeps it now
 				Rec now;
 				var target = rt.RecByKey.TryGetValue(r.Key, out now) ? now : r;

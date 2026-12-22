@@ -17,7 +17,7 @@ namespace Ace
 				new ColliderOp(), new BodyOp(), new JointOp(), new CharacterOp(), new ObstacleOp(), new QueryOp(),
 				new AudioOp(), new ParticlesOp(), new TerrainOp(), new StarOp(), new PlanetOp(), new StarfieldOp(),
 				new HttpOp(), new StorageOp(), new CommandOp(), new SocketOp(), new SpeechOp(), new UnsupportedOp("water"), new UnsupportedOp("clouds"),
-				new UnsupportedOp("scatter"), new UnsupportedOp("animation")
+				new ScatterOp(), new AnimationOp()
 			};
 		}
 	}
@@ -155,6 +155,8 @@ namespace Ace
 		public string Billboard = "none";
 		public string Shape;
 		public double Opacity = 1;
+		public GameObject Model;
+		public int Token;
 	}
 
 	public class MeshOp : Op
@@ -221,9 +223,9 @@ namespace Ace
 			Geom g;
 			if (r.Source != null && !(r.Source is List<object> sl && sl.Count == 0) && r.Content == null)
 			{
-				r.Set("loaded", false); r.Set("error", "loading models from a file is not supported by this adapter yet");
 				g = Geom.Box(0.0001, 0.0001, 0.0001);
 				o.M = g.ToMesh(r.Key); o.F.sharedMesh = o.M;
+				if (o.Model == null) Models.Load(rt, r, o);
 				return;
 			}
 			if (r.Content is string cs && shape != "heightmap")

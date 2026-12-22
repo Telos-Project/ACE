@@ -582,6 +582,14 @@ class Translator {
 				this.write(this.nm(entry.left) + " = " + this.expression(entry.right));
 				this.depth--;
 
+			} else if(entry.type === "ArrayPattern" || entry.type === "ObjectPattern") {
+
+				/* `([a, b]) => ...`: the argument is taken whole, and the names are made from it */
+				let held = this.temp();
+
+				names.push(held + " = null");
+				this.destructure(entry, held);
+
 			} else
 				throw new Unsupported(entry, "only plain parameters are taken");
 		});
@@ -1419,6 +1427,7 @@ class Translator {
 			if(callee.name === "parseInt") return "floor(_js_n(" + args[0] + "))";
 			if(callee.name === "parseFloat") return "_js_n(" + args[0] + ")";
 			if(callee.name === "isNaN") return "is_nan(_js_n(" + args[0] + "))";
+			if(callee.name === "isFinite") return "is_finite(_js_n(" + args[0] + "))";
 			if(callee.name === "String") return "_js_text(" + args[0] + ")";
 			if(callee.name === "Number") return "_js_n(" + args[0] + ")";
 			if(callee.name === "Boolean") return "_js_truthy(" + args[0] + ")";
@@ -1525,6 +1534,7 @@ class Translator {
 				+ ", " + (args[1] != null ? args[1] : "null") + ")";
 			case "concat": return "_js_concat(" + object + ", " + args[0] + ")";
 			case "toFixed": return "_js_fixed(" + object + ", " + (args[0] || "0") + ")";
+			case "toExponential": return "_js_exponential(" + object + ", " + (args[0] || "6") + ")";
 			case "toString": return "_js_text(" + object + ")";
 			case "toLowerCase": return "str(" + object + ").to_lower()";
 			case "toUpperCase": return "str(" + object + ").to_upper()";
@@ -1820,6 +1830,18 @@ func _js_concat(o, other):
 
 func _js_fixed(v, places) -> String:
 	return String.num(_js_n(v), int(places))
+
+
+func _js_exponential(v, places) -> String:
+	var x = _js_n(v)
+	if x == 0.0:
+		return String.num(0.0, int(places)) + "e+0"
+	var e = int(floor(log(absf(x)) / log(10.0)))
+	var s = String.num(x / pow(10.0, e), int(places))
+	if absf(float(s)) >= 10.0:
+		e += 1
+		s = String.num(x / pow(10.0, e), int(places))
+	return s + "e" + ("+" if e >= 0 else "-") + str(absi(e))
 
 
 func _js_split(o, sep) -> Array:

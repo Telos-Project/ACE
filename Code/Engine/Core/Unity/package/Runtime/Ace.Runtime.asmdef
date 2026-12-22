@@ -1,11 +1,12 @@
 {
 	"name": "Ace.Runtime",
 	"rootNamespace": "Ace",
-	"references": [],
+	"references": ["glTFast"],
 	"includePlatforms": [],
 	"excludePlatforms": [],
 	"allowUnsafeCode": false,
 	"overrideReferences": false,
 	"autoReferenced": true,
-	"precompiledReferences": ["Jint.dll", "Acornima.dll"]
+	"precompiledReferences": ["Jint.dll", "Acornima.dll"],
+	"versionDefines": [{ "name": "com.unity.cloud.gltfast", "expression": "", "define": "ACE_GLTFAST" }]
 }

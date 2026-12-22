@@ -7,6 +7,7 @@
 #include "Components/SpotLightComponent.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyLightComponent.h"
+#include "Engine/TextureCube.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Camera/CameraActor.h"
@@ -151,7 +152,7 @@ public:
 		UProceduralMeshComponent* M = Cast<UProceduralMeshComponent>(I.A.Get());
 		if (!M) return;
 		bool On = Rt.EntOn(R.Ent);
-		if (M->IsVisible() != On) M->SetVisibility(On);
+		if (M->IsVisible() != On) M->SetVisibility(On, true);
 		FString Bb = R.Str(TEXT("billboard"), TEXT("none"));
 		if (Bb != TEXT("none") && Rt.View)
 		{
@@ -160,7 +161,7 @@ public:
 			if (!F.IsNearlyZero()) M->SetWorldRotation(F.Rotation());
 		}
 	}
-	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override { if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent(); }
+	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override { if (UObject* B = I.B.Get()) Cast<UActorComponent>(B)->DestroyComponent(); if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent(); }
 
 	void Build(UAceSubsystem& Rt, FAceRec& R, FAceInst& I)
 	{
@@ -179,8 +180,8 @@ public:
 		bool Ok = true;
 		if (R.Source.IsValid() && R.Source->Type != EJson::Null && !R.Content.IsValid())
 		{
-			R.Set(TEXT("loaded"), AceJ::B(false)); R.Set(TEXT("error"), AceJ::S(TEXT("loading models from a file is not supported by this adapter yet")));
 			Ok = false;
+			for (const FString& Src : R.Sources()) { Ok = AceLoadModel(Rt, R, I, M, Src); if (Ok) break; }
 			G = FAceGeom::Box(0.0001, 0.0001, 0.0001);
 		}
 		else if (R.Content.IsValid() && R.Content->Type == EJson::String && Shape != TEXT("heightmap"))
@@ -425,7 +426,7 @@ public:
 		FString Type = R.Str(TEXT("type"), TEXT("directional"));
 		I.S = Type;
 		ULightComponentBase* L;
-		if (Type == TEXT("ambient")) { USkyLightComponent* S = NewObject<USkyLightComponent>(Rt.Holder); S->SourceType = SLS_CapturedScene; S->bRealTimeCapture = true; S->Mobility = EComponentMobility::Movable; L = S; }
+		if (Type == TEXT("ambient")) { USkyLightComponent* S = NewObject<USkyLightComponent>(Rt.Holder); S->SourceType = SLS_SpecifiedCubemap; S->Cubemap = LoadObject<UTextureCube>(nullptr, TEXT("/Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap")); S->bLowerHemisphereIsBlack = false; S->Mobility = EComponentMobility::Movable; L = S; }
 		else if (Type == TEXT("point")) { UPointLightComponent* P = NewObject<UPointLightComponent>(Rt.Holder); P->SetMobility(EComponentMobility::Movable); L = P; }
 		else if (Type == TEXT("spot")) { USpotLightComponent* P = NewObject<USpotLightComponent>(Rt.Holder); P->SetMobility(EComponentMobility::Movable); L = P; }
 		else { UDirectionalLightComponent* D = NewObject<UDirectionalLightComponent>(Rt.Holder); D->SetMobility(EComponentMobility::Movable); L = D; }
@@ -440,7 +441,7 @@ public:
 		FLinearColor Col = AceCv::Color(AceJ::Get(R.Data, TEXT("color")), FLinearColor::White);
 		double Inten = R.Num(TEXT("intensity"), 1);
 		if (ULightComponent* Lc = Cast<ULightComponent>(L)) Lc->SetLightColor(Col);
-		if (USkyLightComponent* S = Cast<USkyLightComponent>(L)) { S->SetIntensity((float)(Inten * 0.8)); S->RecaptureSky(); return; }
+		if (USkyLightComponent* S = Cast<USkyLightComponent>(L)) { S->SetIntensity((float)(Inten * 1.2)); S->SetLowerHemisphereColor(Col * 0.5f); S->RecaptureSky(); return; }
 		if (UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(L)) { D->SetIntensity((float)(Inten * 3.0)); D->SetCastShadows(R.Has(TEXT("shadow"))); return; }
 		if (USpotLightComponent* Sp = Cast<USpotLightComponent>(L)) { Sp->SetOuterConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI)); Sp->SetInnerConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI * 0.7)); }
 		if (UPointLightComponent* P = Cast<UPointLightComponent>(L))

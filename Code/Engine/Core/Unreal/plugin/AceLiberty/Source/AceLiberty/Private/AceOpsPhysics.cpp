@@ -140,11 +140,22 @@ public:
 		bool On = Rt.EntOn(R.Ent);
 		bool Trigger = R.Bool(TEXT("trigger"), false);
 		bool Sim = P->IsSimulatingPhysics();
-		if (!On && P->GetCollisionEnabled() != ECollisionEnabled::NoCollision) { P->SetCollisionEnabled(ECollisionEnabled::NoCollision); if (Sim) { P->SetSimulatePhysics(false); I.D[2] = 1; } }
-		else if (On && P->GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+		// A body that is switched off stays in the scene, with its joints, but touches nothing and has no weight: taking it out of the scene would let go of them.
+		FCollisionResponseContainer* Saved = Rt.SavedResponses.Find(R.Ent->Key);
+		if (!On && !Saved)
 		{
-			P->SetCollisionEnabled(Trigger ? ECollisionEnabled::QueryOnly : ECollisionEnabled::QueryAndPhysics);
-			if (I.D[2] == 1) { P->SetSimulatePhysics(true); I.D[2] = 0; }
+			Rt.SavedResponses.Add(R.Ent->Key, P->GetCollisionResponseToChannels());
+			P->SetCollisionResponseToAllChannels(ECR_Ignore);
+			P->SetGenerateOverlapEvents(false);
+			if (Sim) { P->SetEnableGravity(false); P->SetPhysicsLinearVelocity(FVector::ZeroVector); P->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector); I.D[2] = 1; }
+		}
+		else if (!On && Saved && I.D[2] == 1) { P->SetPhysicsLinearVelocity(FVector::ZeroVector); P->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector); }
+		else if (On && Saved)
+		{
+			P->SetCollisionResponseToChannels(*Saved);
+			P->SetGenerateOverlapEvents(Trigger);
+			if (I.D[2] == 1) { P->SetEnableGravity(true); I.D[2] = 0; }
+			Rt.SavedResponses.Remove(R.Ent->Key);
 		}
 		TArray<FVal>* L = Rt.Contacts.Find(R.Ent->Key);
 		R.Set(TEXT("contacts"), MakeShared<FJsonValueArray>(L ? *L : TArray<FVal>()));
@@ -287,8 +298,23 @@ public:
 			FQuat Rel = B ? B->GetComponentQuat().Inverse() * A->GetComponentQuat() : A->GetComponentQuat();
 			C->SetConstraintReferenceOrientation(EConstraintFrame::Frame2, Rel.RotateVector(Ax), Rel.RotateVector(Sec));
 		}
-		I.A = C;
+		I.A = C; I.B = A; I.C = B;
+		I.D[0] = Rt.Toggles.FindRef(R.Ent->Key) + (T ? Rt.Toggles.FindRef(T->Key) : 0);
+		I.S = T ? T->Key : FString();
 		R.Set(TEXT("loaded"), AceJ::B(true));
+	}
+	virtual void Update(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
+	{
+		UPhysicsConstraintComponent* C = Cast<UPhysicsConstraintComponent>(I.A.Get());
+		if (!C) return;
+		double N = Rt.Toggles.FindRef(R.Ent->Key) + (I.S.IsEmpty() ? 0 : Rt.Toggles.FindRef(I.S));
+		if (N != I.D[0])
+		{
+			I.D[0] = N;
+			UPrimitiveComponent* A = Cast<UPrimitiveComponent>(I.B.Get()); UPrimitiveComponent* B = Cast<UPrimitiveComponent>(I.C.Get());
+			C->SetConstrainedComponents(A, NAME_None, B, NAME_None);
+			UE_LOG(LogTemp, Display, TEXT("[ace] joint %s remade: A=%d B=%d valid=%d sim=%d"), *R.Key, A != nullptr, B != nullptr, C->ConstraintInstance.IsValidConstraintInstance(), A ? A->IsSimulatingPhysics() : 0);
+		}
 	}
 	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override { if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent(); }
 };

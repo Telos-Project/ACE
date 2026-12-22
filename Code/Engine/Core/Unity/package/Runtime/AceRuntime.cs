@@ -188,7 +188,7 @@ namespace Ace
 
 		public readonly Dictionary<string, double> Prof = new Dictionary<string, double>();
 		System.Diagnostics.Stopwatch sw = new System.Diagnostics.Stopwatch();
-		void Mark(string k) { double t = sw.Elapsed.TotalMilliseconds; double v; Prof.TryGetValue(k, out v); Prof[k] = v + t; sw.Restart(); }
+		public void Mark(string k) { double t = sw.Elapsed.TotalMilliseconds; double v; Prof.TryGetValue(k, out v); Prof[k] = v + t; sw.Restart(); }
 
 		public void Tick(double dt)
 		{
@@ -199,10 +199,10 @@ namespace Ace
 			lock (this) { while (Late.Count > 0) Late.Dequeue()(); }
 			ReadKeys();
 			WriteReserved(dt); Mark("reserved");
-			Collect(); Mark("collect");
+			if (NeedCollect) { NeedCollect = false; Collect(); }
+			Mark("collect");
 			if (Frame == 1) Js.Run("start");
 			Js.Run("update"); Mark("script");
-			Collect(); Mark("collect");
 			Reconcile(); Mark("reconcile");
 			foreach (var e in Ents) WriteEntityState(e);
 			Mark("entstate");
@@ -302,6 +302,9 @@ namespace Ace
 
 		// ------------------------------------------------------------ the document, as entities and components
 
+		/// <summary>The entity tree is gathered again at the start of a frame when this is set: by a new external package, or a document change that added or removed something.</summary>
+		public bool NeedCollect = true;
+
 		public void Collect()
 		{
 			Recs.Clear(); Ents.Clear(); RecByKey.Clear(); EntByKey.Clear();
@@ -368,7 +371,7 @@ namespace Ace
 					string path = Resolve(location);
 					var text = File.ReadAllText(path);
 					var parsed = Json.Parse(text) as Dictionary<string, object>;
-					if (parsed != null) { into[key] = parsed; Refs[location] = "loaded"; Located[key + "@" + location] = location; }
+					if (parsed != null) { into[key] = parsed; Refs[location] = "loaded"; Located[key + "@" + location] = location; NeedCollect = true; }
 					else Refs[location] = "failed";
 				}
 				catch (Exception) { Refs[location] = "failed"; }

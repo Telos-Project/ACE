@@ -279,23 +279,32 @@ namespace Ace
 		}
 
 		/// <summary>RFC 7386: objects merge, null deletes, anything else replaces.</summary>
+		/// <summary>Set by Merge when it added or removed a key, or changed what the entity tree is read from: clear it before a merge to test.</summary>
+		public static bool MergeStructural;
+
 		public static void Merge(Dictionary<string, object> target, Dictionary<string, object> patch)
 		{
 			foreach (var kv in patch)
 			{
-				if (kv.Value == null) { target.Remove(kv.Key); continue; }
+				if (kv.Value == null) { if (target.Remove(kv.Key)) MergeStructural = true; continue; }
 				if (kv.Value is Dictionary<string, object> p)
 				{
 					object cur;
 					if (target.TryGetValue(kv.Key, out cur) && cur is Dictionary<string, object> c) Merge(c, p);
 					else
 					{
+						MergeStructural = true;
 						var n = new Dictionary<string, object>();
 						Merge(n, p);
 						target[kv.Key] = n;
 					}
 				}
-				else target[kv.Key] = Clone(kv.Value);
+				else
+				{
+					object old;
+					if (!target.TryGetValue(kv.Key, out old) || old is Dictionary<string, object> || kv.Key == "tags" || kv.Key == "source" || kv.Key == "content") MergeStructural = true;
+					target[kv.Key] = Clone(kv.Value);
+				}
 			}
 		}
 	}

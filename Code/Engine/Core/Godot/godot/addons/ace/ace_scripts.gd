@@ -63,7 +63,9 @@ func run(_runtime, record: Dictionary, document: Dictionary) -> Dictionary:
 		"gdscript", "gd":
 			## given the document itself, as a structure (`input: "object"`,
 			## ACE Liberty 2.4.5), and not a copy of it made as text
-			return _gdscript(id, code, document, ".".join(record["path"]))
+			## (the default input is the document as text, 2.4.1)
+			var given = document if str(data.get("input", "string")).to_lower() == "object" else JSON.stringify(document)
+			return _gdscript(id, code, given, ".".join(record["path"]))
 		"js", "javascript":
 			return _js(id, code, JSON.stringify(document), JSON.stringify(record["path"]))
 

@@ -70,6 +70,18 @@ func _http_begin(runtime, instance: Dictionary, object: Dictionary, data: Dictio
 		"DELETE": HTTPClient.METHOD_DELETE, "HEAD": HTTPClient.METHOD_HEAD,
 		"OPTIONS": HTTPClient.METHOD_OPTIONS}
 
+	## an address that is not a web one is a file of the game's own, read where the game's files are
+	if methods.has(method) and not (url.begins_with("http://") or url.begins_with("https://")):
+		var held = runtime.resolve_asset(url)
+		var found = held != "" and FileAccess.file_exists(held)
+		var text = FileAccess.get_file_as_string(held) if found else ""
+
+		runtime.replace_state(record, {
+			"revision": revision, "status": "complete",
+			"response": {"url": url, "status": 200 if found else 404, "statusText": "OK" if found else "Not Found", "headers": {}, "body": text}
+		})
+		return
+
 	if not methods.has(method) or not (url.begins_with("http://") or url.begins_with("https://")):
 		runtime.replace_state(record, {"revision": revision, "status": "failed", "error": "invalid"})
 		return
@@ -777,7 +789,7 @@ func _publish(runtime, instance: Dictionary, object: Dictionary, data: Dictionar
 	if object["status"] != "":
 		state["status"] = object["status"]
 
-	if object["error"] != "":
+	if str(object.get("error", "")) != "":
 		state["error"] = object["error"]
 
 	if object["status"] == "closed" or object["status"] == "failed":

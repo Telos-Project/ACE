@@ -27,6 +27,7 @@ async function build() {
 	fs.mkdirSync(path.join(proj, "ProjectSettings"), { recursive: true });
 	const mods = ["physics", "audio", "video", "terrain", "terrainphysics", "particlesystem", "screencapture", "unitywebrequest", "unitywebrequestaudio", "unitywebrequesttexture", "imageconversion", "jsonserialize", "imgui", "ui", "animation", "assetbundle", "ai", "androidjni"].filter(m => !["androidjni"].includes(m));
 	const deps = {}; for (const m of mods) deps["com.unity.modules." + m] = "1.0.0";
+	deps["com.unity.cloud.gltfast"] = "6.0.0";
 	fs.writeFileSync(path.join(proj, "Packages", "manifest.json"), JSON.stringify({ dependencies: deps }, null, "\t"));
 	fs.rmSync(path.join(proj, "ProjectSettings", "GraphicsSettings.asset"), { force: true });
 	fs.rmSync(path.join(proj, "Assets", "Ace"), { recursive: true, force: true });

@@ -3,6 +3,7 @@
 #include "Serialization/JsonWriter.h"
 #include "Serialization/JsonReader.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
+#include <charconv>
 
 namespace AceJ
 {
@@ -20,12 +21,101 @@ namespace AceJ
 		return O.IsValid() ? O->TryGetField(TEXT("v")) : FVal();
 	}
 
+	bool MergeStructural = false;
+
+	static void PutAscii(TArray<ANSICHAR>& O, const char* S, int N) { O.Append(S, N); }
+
+	static void PutText(TArray<ANSICHAR>& O, const TCHAR* S, int Len)
+	{
+		O.Add('"');
+		static const char* Hex = "0123456789abcdef";
+		for (int i = 0; i < Len; i++)
+		{
+			uint32 C = (uint16)S[i];
+			if (C < 0x80)
+			{
+				if (C == '"') { O.Add('\\'); O.Add('"'); }
+				else if (C == '\\') { O.Add('\\'); O.Add('\\'); }
+				else if (C < 0x20)
+				{
+					if (C == '\n') { O.Add('\\'); O.Add('n'); }
+					else if (C == '\t') { O.Add('\\'); O.Add('t'); }
+					else if (C == '\r') { O.Add('\\'); O.Add('r'); }
+					else { PutAscii(O, "\\u00", 4); O.Add(Hex[C >> 4]); O.Add(Hex[C & 15]); }
+				}
+				else O.Add((ANSICHAR)C);
+			}
+			else
+			{
+				if (C >= 0xD800 && C < 0xDC00 && i + 1 < Len && (uint16)S[i + 1] >= 0xDC00 && (uint16)S[i + 1] < 0xE000) { C = 0x10000 + ((C - 0xD800) << 10) + ((uint16)S[i + 1] - 0xDC00); i++; }
+				if (C < 0x800) { O.Add((ANSICHAR)(0xC0 | (C >> 6))); O.Add((ANSICHAR)(0x80 | (C & 63))); }
+				else if (C < 0x10000) { O.Add((ANSICHAR)(0xE0 | (C >> 12))); O.Add((ANSICHAR)(0x80 | ((C >> 6) & 63))); O.Add((ANSICHAR)(0x80 | (C & 63))); }
+				else { O.Add((ANSICHAR)(0xF0 | (C >> 18))); O.Add((ANSICHAR)(0x80 | ((C >> 12) & 63))); O.Add((ANSICHAR)(0x80 | ((C >> 6) & 63))); O.Add((ANSICHAR)(0x80 | (C & 63))); }
+			}
+		}
+		O.Add('"');
+	}
+
+	static void PutValue(TArray<ANSICHAR>& O, const FJsonValue* V);
+
+	static void PutObject(TArray<ANSICHAR>& O, const FJsonObject& Obj)
+	{
+		O.Add('{');
+		bool First = true;
+		for (const auto& KV : Obj.Values)
+		{
+			if (!First) O.Add(',');
+			First = false;
+			const TCHAR* K = *KV.Key;
+			PutText(O, K, FCString::Strlen(K));
+			O.Add(':');
+			PutValue(O, KV.Value.Get());
+		}
+		O.Add('}');
+	}
+
+	static void PutValue(TArray<ANSICHAR>& O, const FJsonValue* V)
+	{
+		if (!V) { PutAscii(O, "null", 4); return; }
+		switch (V->Type)
+		{
+		case EJson::String: { const FString& S = V->AsString(); PutText(O, *S, S.Len()); break; }
+		case EJson::Number:
+		{
+			double N = V->AsNumber();
+			if (!FMath::IsFinite(N)) { PutAscii(O, "null", 4); break; }
+			char Buf[40];
+			std::to_chars_result R = (N == FMath::FloorToDouble(N) && FMath::Abs(N) < 1e15) ? std::to_chars(Buf, Buf + 40, (int64)N) : std::to_chars(Buf, Buf + 40, N);
+			PutAscii(O, Buf, (int)(R.ptr - Buf));
+			break;
+		}
+		case EJson::Boolean: if (V->AsBool()) PutAscii(O, "true", 4); else PutAscii(O, "false", 5); break;
+		case EJson::Array:
+		{
+			O.Add('[');
+			bool First = true;
+			for (const FVal& X : V->AsArray()) { if (!First) O.Add(','); First = false; PutValue(O, X.Get()); }
+			O.Add(']');
+			break;
+		}
+		case EJson::Object: PutObject(O, *V->AsObject()); break;
+		default: PutAscii(O, "null", 4); break;
+		}
+	}
+
+	void WriteUtf8(const FObj& Obj, TArray<ANSICHAR>& Out)
+	{
+		Out.Reset();
+		Out.Reserve(1 << 18);
+		if (Obj.IsValid()) PutObject(Out, *Obj); else PutAscii(Out, "null", 4);
+	}
+
 	FString Write(const FObj& O)
 	{
-		FString Out;
-		TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> W = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Out);
-		FJsonSerializer::Serialize(O.ToSharedRef(), W);
-		return Out;
+		TArray<ANSICHAR> B;
+		WriteUtf8(O, B);
+		FUTF8ToTCHAR C(B.GetData(), B.Num());
+		return FString(C.Length(), C.Get());
 	}
 
 	FString Write(const FVal& V)
@@ -142,14 +232,18 @@ namespace AceJ
 		{
 			const FVal& P = KV.Value;
 			const FString K(*KV.Key);
-			if (!P.IsValid() || P->Type == EJson::Null) { Target->RemoveField(K); continue; }
+			if (!P.IsValid() || P->Type == EJson::Null) { if (Target->HasField(K)) MergeStructural = true; Target->RemoveField(K); continue; }
 			if (P->Type == EJson::Object)
 			{
 				FObj T = Obj(Target, K);
-				if (!T.IsValid()) { T = MakeShared<FJsonObject>(); Target->SetObjectField(K, T); }
+				if (!T.IsValid()) { T = MakeShared<FJsonObject>(); Target->SetObjectField(K, T); MergeStructural = true; }
 				Merge(T, P->AsObject());
 			}
-			else Target->SetField(K, Clone(P));
+			else
+			{
+				if (!Target->HasField(K) || K == TEXT("tags") || K == TEXT("source") || K == TEXT("content") || Obj(Target, K).IsValid()) MergeStructural = true;
+				Target->SetField(K, Clone(P));
+			}
 		}
 	}
 }

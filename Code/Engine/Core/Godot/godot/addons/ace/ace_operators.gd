@@ -34,6 +34,9 @@ func table() -> Dictionary:
 		"animation": {"order": 10},
 		"audio": {"order": 0},
 		"query": {"order": 40},
+		"star": {"order": 0},
+		"planet": {"order": 0},
+		"starfield": {"order": 0},
 		"script": {"order": 0}
 	}
 
@@ -121,6 +124,8 @@ func create(runtime, type: String, instance: Dictionary) -> Variant:
 		"material": return _material(runtime, instance)
 		"mesh":
 			var made = _mesh(runtime, instance)
+			if made is Dictionary and made.get("node") is Node3D:
+				runtime.set_state(instance["record"], {"bounds": _bounds_of(made["node"], runtime.node_for(instance["entity"]))})
 			if made is Dictionary and made.get("node") != null and made.get("shape") != "heightmap":
 				runtime.solids.mesh_solid(runtime, instance, made["node"])
 			return made
@@ -139,10 +144,14 @@ func create(runtime, type: String, instance: Dictionary) -> Variant:
 		"text": return _text(runtime, instance)
 		"collider": return _collider(runtime, instance)
 		"body": return _body(runtime, instance)
+		"joint": return _joint(runtime, instance)
 		"audio": return _audio(runtime, instance)
 		"animation": return _animation(runtime, instance)
 		"query": return {}
 		"script": return {}
+		"star": return _star(runtime, instance)
+		"planet": return _planet(runtime, instance)
+		"starfield": return _starfield(runtime, instance)
 
 	runtime.report(type, "create", "no operator for component type")
 	return null
@@ -805,6 +814,8 @@ func _mesh(runtime, instance: Dictionary) -> Dictionary:
 				runtime.set_state(instance["record"], {
 					"loaded": true,
 					"clips": runtime.clips_of(loaded),
+					"materials": _material_names(loaded),
+					"bounds": _bounds_of(loaded, runtime.node_for(instance["entity"])),
 					"source": source
 				})
 
@@ -1292,6 +1303,247 @@ func _body(runtime, instance: Dictionary) -> Dictionary:
 	return {"body": body}
 
 
+## A joint (2.3.10) between the body of this entity and the body of its target, or the world. Where the engine has no joint of the kind, the nearest it has:
+## a distance is a box of limits about the target's anchor, and a spring is the six-degree joint with its spring on.
+func _joint(runtime, instance: Dictionary) -> Dictionary:
+	var data: Dictionary = instance["data"]
+	var a = runtime.bodies.get(instance["entityKey"])
+
+	if not (a is PhysicsBody3D):
+		runtime.set_state(instance["record"], {"loaded": false, "error": "a joint needs a body"})
+		return {}
+
+	var b = null
+
+	if data.get("target") != null:
+		b = runtime.bodies.get(str(data["target"]).replace(".", "/"))
+
+	var kind = str(data.get("type", "fixed"))
+	var anchor = vector(data.get("anchor"))
+	var world = a.global_transform * anchor
+	var axis = (a.global_transform.basis * vector(data.get("axis"), Vector3.UP)).normalized()
+	var limits = data.get("limits")
+	var has_limits = limits is Array and limits.size() >= 2
+	var joint: Node3D
+
+	match kind:
+		"hinge":
+			var hinge = HingeJoint3D.new()
+
+			if has_limits:
+				hinge.set_flag(HingeJoint3D.FLAG_USE_LIMIT, true)
+				hinge.set_param(HingeJoint3D.PARAM_LIMIT_LOWER, float(limits[0]))
+				hinge.set_param(HingeJoint3D.PARAM_LIMIT_UPPER, float(limits[1]))
+
+			joint = hinge
+
+		"slider":
+			var slide = SliderJoint3D.new()
+
+			if has_limits:
+				slide.set_param(SliderJoint3D.PARAM_LINEAR_LIMIT_LOWER, float(limits[0]))
+				slide.set_param(SliderJoint3D.PARAM_LINEAR_LIMIT_UPPER, float(limits[1]))
+
+			joint = slide
+
+		"ball":
+			joint = PinJoint3D.new()
+
+		## a distance joint is a rod pinned where the target holds it (the engine has no joint of two points at a distance)
+		"distance":
+			joint = PinJoint3D.new()
+			world = (b.global_transform * vector(data.get("targetAnchor"))) if b is Node3D else world
+
+		_:
+			var six = Generic6DOFJoint3D.new()
+			var reach = 0.0
+
+			if kind == "distance":
+				reach = float(limits[1]) if has_limits else float(data.get("distance", 1.0))
+
+			for dim in [Vector3.AXIS_X, Vector3.AXIS_Y, Vector3.AXIS_Z]:
+				match kind:
+					"fixed":
+						_lock_6dof(six, dim)
+					"distance":
+						_limit_6dof(six, dim, -reach, reach)
+					_:
+						_spring_6dof(six, dim, float(data.get("stiffness", 10.0)), float(data.get("damping", 0.5)))
+
+			joint = six
+
+	runtime.add_child(joint)
+
+	## The axis of a hinge is the joint's own Z, of a slider its X.
+	var basis = Basis()
+
+	if kind == "hinge":
+		basis = Basis(Quaternion(Vector3.BACK, axis))
+	elif kind == "slider":
+		basis = Basis(Quaternion(Vector3.RIGHT, axis))
+
+	joint.global_transform = Transform3D(basis, world)
+	joint.set("node_a", joint.get_path_to(a))
+
+	if b is PhysicsBody3D:
+		joint.set("node_b", joint.get_path_to(b))
+
+	runtime.set_state(instance["record"], {"loaded": true, "force": 0.0, "broken": false})
+
+	return {"node": joint}
+
+
+func _lock_6dof(six: Generic6DOFJoint3D, dim: int) -> void:
+	_limit_6dof(six, dim, 0.0, 0.0)
+
+	match dim:
+		Vector3.AXIS_X:
+			six.set_flag_x(Generic6DOFJoint3D.FLAG_ENABLE_ANGULAR_LIMIT, true)
+			six.set_param_x(Generic6DOFJoint3D.PARAM_ANGULAR_LOWER_LIMIT, 0.0)
+			six.set_param_x(Generic6DOFJoint3D.PARAM_ANGULAR_UPPER_LIMIT, 0.0)
+		Vector3.AXIS_Y:
+			six.set_flag_y(Generic6DOFJoint3D.FLAG_ENABLE_ANGULAR_LIMIT, true)
+			six.set_param_y(Generic6DOFJoint3D.PARAM_ANGULAR_LOWER_LIMIT, 0.0)
+			six.set_param_y(Generic6DOFJoint3D.PARAM_ANGULAR_UPPER_LIMIT, 0.0)
+		_:
+			six.set_flag_z(Generic6DOFJoint3D.FLAG_ENABLE_ANGULAR_LIMIT, true)
+			six.set_param_z(Generic6DOFJoint3D.PARAM_ANGULAR_LOWER_LIMIT, 0.0)
+			six.set_param_z(Generic6DOFJoint3D.PARAM_ANGULAR_UPPER_LIMIT, 0.0)
+
+
+func _limit_6dof(six: Generic6DOFJoint3D, dim: int, low: float, high: float) -> void:
+	match dim:
+		Vector3.AXIS_X:
+			six.set_flag_x(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_LIMIT, true)
+			six.set_param_x(Generic6DOFJoint3D.PARAM_LINEAR_LOWER_LIMIT, low)
+			six.set_param_x(Generic6DOFJoint3D.PARAM_LINEAR_UPPER_LIMIT, high)
+		Vector3.AXIS_Y:
+			six.set_flag_y(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_LIMIT, true)
+			six.set_param_y(Generic6DOFJoint3D.PARAM_LINEAR_LOWER_LIMIT, low)
+			six.set_param_y(Generic6DOFJoint3D.PARAM_LINEAR_UPPER_LIMIT, high)
+		_:
+			six.set_flag_z(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_LIMIT, true)
+			six.set_param_z(Generic6DOFJoint3D.PARAM_LINEAR_LOWER_LIMIT, low)
+			six.set_param_z(Generic6DOFJoint3D.PARAM_LINEAR_UPPER_LIMIT, high)
+
+
+func _spring_6dof(six: Generic6DOFJoint3D, dim: int, stiffness: float, damping: float) -> void:
+	match dim:
+		Vector3.AXIS_X:
+			six.set_flag_x(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_LIMIT, false)
+			six.set_flag_x(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_SPRING, true)
+			six.set_param_x(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_STIFFNESS, stiffness)
+			six.set_param_x(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_DAMPING, damping)
+		Vector3.AXIS_Y:
+			six.set_flag_y(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_LIMIT, false)
+			six.set_flag_y(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_SPRING, true)
+			six.set_param_y(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_STIFFNESS, stiffness)
+			six.set_param_y(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_DAMPING, damping)
+		_:
+			six.set_flag_z(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_LIMIT, false)
+			six.set_flag_z(Generic6DOFJoint3D.FLAG_ENABLE_LINEAR_SPRING, true)
+			six.set_param_z(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_STIFFNESS, stiffness)
+			six.set_param_z(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_DAMPING, damping)
+
+
+## The names of the materials a loaded model has (2.3.1).
+func _material_names(node: Node) -> Array:
+	var names = []
+	var pending = [node]
+
+	while not pending.is_empty():
+		var each = pending.pop_back()
+
+		for kid in each.get_children():
+			pending.append(kid)
+
+		if each is MeshInstance3D and each.mesh != null:
+			for surface in range(each.mesh.get_surface_count()):
+				var held = each.get_active_material(surface)
+
+				if held != null and held.resource_name != "" and not (held.resource_name in names):
+					names.append(held.resource_name)
+
+	return names
+
+
+## `{ min, max }` of what is drawn below a node, in the space of the entity it belongs to (2.3.1).
+func _bounds_of(node: Node3D, space: Node3D) -> Dictionary:
+	var low = Vector3(INF, INF, INF)
+	var high = Vector3(-INF, -INF, -INF)
+	var pending = [node]
+
+	while not pending.is_empty():
+		var each = pending.pop_back()
+
+		for kid in each.get_children():
+			pending.append(kid)
+
+		if each is MeshInstance3D and each.mesh != null:
+			var box: AABB = each.get_aabb()
+			var to_entity: Transform3D = space.global_transform.affine_inverse() * each.global_transform
+
+			for corner in range(8):
+				var point = to_entity * box.get_endpoint(corner)
+				low = low.min(point)
+				high = high.max(point)
+
+	if low.x == INF:
+		return {}
+
+	return {"min": [low.x, low.y, low.z], "max": [high.x, high.y, high.z]}
+
+
+## A star (2.3.28): its colour from its temperature (a black body, as the others make it) and what it gives off. It is not drawn yet.
+func _star(runtime, instance: Dictionary) -> Dictionary:
+	var data: Dictionary = instance["data"]
+	var kelvin = float(data.get("temperature", 5778.0))
+	var radius = float(data.get("radius", 6.96e8))
+	var t = kelvin / 100.0
+	var r = 255.0 if t <= 66.0 else 329.698727446 * pow(t - 60.0, -0.1332047592)
+	var g = 99.4708025861 * log(t) - 161.1195681661 if t <= 66.0 else 288.1221695283 * pow(t - 60.0, -0.0755148492)
+	var b = 255.0 if t >= 66.0 else (0.0 if t <= 19.0 else 138.5177312231 * log(t - 10.0) - 305.0447927307)
+
+	runtime.set_state(instance["record"], {
+		"color": [clampf(r / 255.0, 0.0, 1.0), clampf(g / 255.0, 0.0, 1.0), clampf(b / 255.0, 0.0, 1.0)],
+		"luminosity": pow(radius / 6.96e8, 2.0) * pow(kelvin / 5778.0, 4.0),
+		"radius": radius, "loaded": true
+	})
+
+	return {}
+
+
+## A planet (2.3.27): where the camera is over it. Its surface is not drawn yet.
+func _planet(runtime, instance: Dictionary) -> Dictionary:
+	runtime.set_state(instance["record"], {"chunks": 0, "queued": 0, "loaded": true})
+	return {}
+
+
+func planet_update(runtime, instance: Dictionary) -> void:
+	var camera = runtime.get_viewport().get_camera_3d()
+	var centre = runtime.node_for(instance["entity"])
+
+	if camera == null or centre == null:
+		return
+
+	var radius = float(instance["data"].get("radius", 1.0e6))
+	var rel: Vector3 = camera.global_position - centre.global_position
+	var distance = rel.length()
+	var up = rel / distance if distance > 0.0 else Vector3.UP
+
+	runtime.set_state(instance["record"], {
+		"altitude": distance - radius, "height": 0.0, "surface": radius,
+		"up": [up.x, up.y, up.z],
+		"latitude": asin(clampf(up.y, -1.0, 1.0)), "longitude": atan2(-up.z, up.x)
+	})
+
+
+## A field of stars (2.3.29): not drawn yet.
+func _starfield(runtime, instance: Dictionary) -> Dictionary:
+	runtime.set_state(instance["record"], {"loaded": true, "count": int(instance["data"].get("count", 0))})
+	return {}
+
+
 func _audio(runtime, instance: Dictionary) -> Dictionary:
 	var data: Dictionary = instance["data"]
 	var element: Dictionary = instance["record"]["element"]
@@ -1333,7 +1585,7 @@ func _audio(runtime, instance: Dictionary) -> Dictionary:
 	if data.get("autoplay") == true:
 		player.play()
 
-	runtime.set_state(instance["record"], {"loaded": true, "playing": false})
+	runtime.set_state(instance["record"], {"loaded": true, "playing": false, "duration": stream.get_length(), "time": 0.0})
 
 	return {"player": player}
 

@@ -391,6 +391,6 @@ void AceMakeOpsMisc(TArray<TSharedPtr<FAceOp>>& Out)
 {
 	Out.Add(MakeShared<FTerrainOp>()); Out.Add(MakeShared<FStarOp>()); Out.Add(MakeShared<FPlanetOp>());
 	Out.Add(MakeShared<FHttpOp>()); Out.Add(MakeShared<FStorageOp>()); Out.Add(MakeShared<FCommandOp>()); Out.Add(MakeShared<FSocketOp>());
-	Out.Add(MakeShared<FAudioOp>());
-	for (const TCHAR* T : { TEXT("particles"), TEXT("water"), TEXT("clouds"), TEXT("scatter"), TEXT("animation"), TEXT("starfield"), TEXT("speech") }) Out.Add(MakeShared<FUnsupportedOp>(T));
+	Out.Add(MakeShared<FAudioOp>()); Out.Add(AceMakeAnimationOp()); Out.Add(AceMakeScatterOp());
+	for (const TCHAR* T : { TEXT("particles"), TEXT("water"), TEXT("clouds"), TEXT("starfield"), TEXT("speech") }) Out.Add(MakeShared<FUnsupportedOp>(T));
 }

@@ -34,3 +34,21 @@ export async function ensureDeps() {
 	fs.copyFileSync(path.join(src, "LICENSE"), path.join(third, "include", "LICENSE"));
 	fs.rmSync(tmp, { recursive: true, force: true });
 }
+
+// glTFRuntime (MIT, github.com/rdeioris/glTFRuntime): reads glTF/GLB models at run time. Fetched as a plugin to sit beside AceLiberty.
+export const gltfDir = path.resolve(here, "..", "plugin", "AceLiberty", "Source", "ThirdParty", "glTFRuntime");
+const GLTF_COMMIT = "622006c68134c3aab1d022fa1a00483350d9f52c"; // a fixed revision, so the build is the same for everyone
+export async function ensureGltf() {
+	if (fs.existsSync(path.join(gltfDir, "glTFRuntime.uplugin"))) return;
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ace-gltf-"));
+	console.log("fetching glTFRuntime from github.com ...");
+	const res = await fetch(`https://github.com/rdeioris/glTFRuntime/archive/${GLTF_COMMIT}.zip`, { headers: { "User-Agent": "ACE-adapter-deps/1.0" } });
+	if (!res.ok) throw new Error("glTFRuntime: HTTP " + res.status);
+	fs.writeFileSync(path.join(tmp, "g.zip"), Buffer.from(await res.arrayBuffer()));
+	const x = spawnSync(process.platform === "win32" ? process.env.SystemRoot + "\\System32\\tar.exe" : "tar", ["-xf", "g.zip"], { cwd: tmp, encoding: "utf8" });
+	if (x.status !== 0) throw new Error("could not unpack glTFRuntime: " + x.stderr);
+	fs.mkdirSync(path.dirname(gltfDir), { recursive: true });
+	fs.rmSync(gltfDir, { recursive: true, force: true });
+	fs.cpSync(path.join(tmp, "glTFRuntime-" + GLTF_COMMIT), gltfDir, { recursive: true });
+	fs.rmSync(tmp, { recursive: true, force: true });
+}
