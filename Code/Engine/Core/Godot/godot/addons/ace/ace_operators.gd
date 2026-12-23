@@ -1413,6 +1413,15 @@ func _joint(runtime, instance: Dictionary) -> Dictionary:
 					_:
 						_spring_6dof(six, dim, float(data.get("stiffness", 10.0)), float(data.get("damping", 0.5)))
 
+			## A spring pulls the body's anchor to the target's anchor: it is at rest when the two frames (both put where the body's anchor is) are
+			## apart by as much as the two anchors are
+			if kind == "spring" and b is Node3D:
+				var gap = (b.global_transform * vector(data.get("targetAnchor"))) - world
+
+				six.set_param_x(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_EQUILIBRIUM_POINT, -gap.x)
+				six.set_param_y(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_EQUILIBRIUM_POINT, -gap.y)
+				six.set_param_z(Generic6DOFJoint3D.PARAM_LINEAR_SPRING_EQUILIBRIUM_POINT, -gap.z)
+
 			joint = six
 
 	runtime.add_child(joint)

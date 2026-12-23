@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { ensureDeps, ensureGltf, gltfDir } from "./deps.mjs";
+import { ensureDeps, ensureGltf, ensureFfmpeg, gltfDir } from "./deps.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const plugin = path.resolve(here, "..", "plugin", "AceLiberty");
 const args = process.argv.slice(2);
@@ -15,6 +15,22 @@ const cmd = args.shift();
 const opt = (n, d) => { const i = args.indexOf(n); if (i < 0) return d; const v = args[i + 1]; args.splice(i, 2); return v; };
 const flag = n => { const i = args.indexOf(n); if (i < 0) return false; args.splice(i, 1); return true; };
 const DEFAULT_ENGINE = "C:/Users/kaeon/Epic Games/UE_5.9";
+// A WAV is written beside each other audio file, and an MP4 beside each WebM; the runtime takes the converted file when it is there (AceSubsystem::Resolve).
+function convertMedia(game) {
+	const want = [];
+	const walk = d => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (/\.(mp3|ogg|oga|flac|aac|m4a|webm|ogv)$/i.test(e.name)) want.push(p); } };
+	if (fs.existsSync(path.join(game, "assets"))) walk(path.join(game, "assets"));
+	if (!want.length) return;
+	const ff = ensureFfmpeg();
+	if (!ff) { console.log("no ffmpeg: audio and video that are not WAV are left as they are"); return; }
+	for (const p of want) {
+		const video = /\.(webm|ogv)$/i.test(p), out = p.replace(/\.[^.]+$/, video ? ".mp4" : ".wav");
+		if (fs.existsSync(out)) continue;
+		const a = video ? ["-y", "-i", p, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", out] : ["-y", "-i", p, "-ar", "44100", "-c:a", "pcm_s16le", out];
+		const r = spawnSync(ff, a, { encoding: "utf8" });
+		console.log((r.status === 0 ? "converted " : "could not convert ") + path.basename(p) + " -> " + path.basename(out));
+	}
+}
 const copy = (a, b) => fs.cpSync(a, b, { recursive: true, force: true });
 const w = (p, s) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, s); };
 
@@ -29,7 +45,7 @@ async function build() {
 	w(path.join(proj, name + ".uproject"), JSON.stringify({
 		FileVersion: 3, EngineAssociation: "", Category: "", Description: "",
 		Modules: [{ Name: name, Type: "Runtime", LoadingPhase: "Default" }],
-		Plugins: [{ Name: "AceLiberty", Enabled: true }, { Name: "glTFRuntime", Enabled: true }, { Name: "ProceduralMeshComponent", Enabled: true }]
+		Plugins: [{ Name: "AceLiberty", Enabled: true }, { Name: "glTFRuntime", Enabled: true }, { Name: "ProceduralMeshComponent", Enabled: true }, { Name: "WmfMedia", Enabled: true }]
 	}, null, "\t"));
 	const target = (t, type) => `using UnrealBuildTool;\nusing System.Collections.Generic;\npublic class ${t} : TargetRules\n{\n\tpublic ${t}(TargetInfo Target) : base(Target)\n\t{\n\t\tType = TargetType.${type};\n\t\tDefaultBuildSettings = BuildSettingsVersion.Latest;\n\t\tIncludeOrderVersion = EngineIncludeOrderVersion.Latest;\n\t\tExtraModuleNames.Add("${name}");\n\t}\n}\n`;
 	w(path.join(proj, "Source", name + ".Target.cs"), target(name + "Target", "Game").replace(`class ${name}Target`, `class ${name}Target`));
@@ -47,6 +63,7 @@ async function build() {
 	fs.mkdirSync(game, { recursive: true });
 	copy(path.join(gameDir, "game.json"), path.join(game, "game.json"));
 	if (fs.existsSync(path.join(gameDir, "assets"))) copy(path.join(gameDir, "assets"), path.join(game, "assets"));
+	convertMedia(game);
 	const log = path.join(outDir, "build.log");
 	console.log("building with UnrealBuildTool ...");
 	const bat = path.join(engine, "Engine", "Build", "BatchFiles", "Build.bat");

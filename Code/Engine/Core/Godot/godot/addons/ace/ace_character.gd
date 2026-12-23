@@ -10,6 +10,7 @@ extends RefCounted
 const SOLID = 1
 const OBSTACLE = 2
 const CHARACTER = 4
+const SEEN = 128
 
 
 # ------------------------------------------------------------------- solids
@@ -65,18 +66,22 @@ func mesh_solid(runtime, instance: Dictionary, node: Node) -> void:
 	var tags = runtime.tags_of(instance["entityKey"])
 
 	if not ("solid" in tags or "ground" in tags):
+		## Not solid to a body, but a ray still finds it (2.3.14): its own layer, which only queries look at
+		if runtime.sibling(instance["entityKey"], "body") == null:
+			_trimesh(node, SEEN)
+
 		return
 
-	_trimesh(node)
+	_trimesh(node, SOLID)
 
 
-func _trimesh(node: Node) -> void:
+func _trimesh(node: Node, layer: int = SOLID) -> void:
 	if node is MeshInstance3D and node.mesh != null:
 		node.create_trimesh_collision()
 
 		for child in node.get_children():
 			if child is StaticBody3D:
-				child.collision_layer = SOLID
+				child.collision_layer = layer
 				child.collision_mask = 0
 
 				## A surface is solid from either side, as a probe from above
@@ -87,7 +92,7 @@ func _trimesh(node: Node) -> void:
 
 	for child in node.get_children():
 		if not (child is StaticBody3D):
-			_trimesh(child)
+			_trimesh(child, layer)
 
 
 # ---------------------------------------------------------------- obstacles

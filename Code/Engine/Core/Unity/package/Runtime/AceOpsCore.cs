@@ -450,8 +450,8 @@ namespace Ace
 			vp.targetTexture = t;
 			vp.isLooping = true;
 			vp.audioOutputMode = VideoAudioOutputMode.None;
-			vp.prepareCompleted += p => { status[location] = "playing"; p.Play(); };
-			vp.errorReceived += (p, m) => { status[location] = "failed"; UnityEngine.Debug.LogWarning("[ace] video " + location + ": " + m); };
+			vp.prepareCompleted += p => { status[location] = "playing"; p.Play(); mat.Set("loaded", true); mat.State.Remove("error"); };
+			vp.errorReceived += (p, m) => { status[location] = "failed"; mat.Set("error", "video: " + m); UnityEngine.Debug.LogWarning("[ace] video " + location + ": " + m); };
 			vp.Prepare();
 			loaded = false;
 			return t;

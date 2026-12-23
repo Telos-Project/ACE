@@ -30,4 +30,6 @@ Fetched and built automatically the first time `build` runs (needs network acces
 
 The exporter also fetches [glTFRuntime](https://github.com/rdeioris/glTFRuntime) (MIT, a fixed revision) into `plugin/AceLiberty/Source/ThirdParty/glTFRuntime` and installs it into the generated project beside AceLiberty. It reads glTF/GLB models (`mesh` with `source`) and their animation. If it is not beside AceLiberty the plugin still builds, but models are not shown.
 
+It also uses [ffmpeg-static](https://www.npmjs.com/package/ffmpeg-static) (installed with `npm install` into this folder when it is needed) to write a WAV beside each MP3/OGG/FLAC and an MP4 beside each WebM in the exported game; the plugin reads the WAV (audio) and plays the MP4 through the engine's Media Framework (the WmfMedia plugin, Windows) onto the material that names the video. Pictures named by a material's `maps.base` are made into textures at run time (colour x picture, with `tiling`). Particles are drawn as instanced spheres; speech is reported as not supported.
+
 If you use the plugin without the exporter, put `include/quickjs.h` and `lib/Win64/qjs.lib` (static, Release, `/MD`) in that folder yourself.

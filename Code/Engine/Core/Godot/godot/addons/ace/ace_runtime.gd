@@ -1661,7 +1661,7 @@ func _update_query(instance: Dictionary) -> void:
 		if own != null:
 			beam.exclude = [own.get_rid()]
 
-		beam.collision_mask = 1
+		beam.collision_mask = 1 | 128
 
 		## What is not wanted is looked through, as a pick that is told what to
 		## pick is.

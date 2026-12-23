@@ -808,8 +808,52 @@ const build = async (options, log) => {
 	*/
 	let translated = [];
 
-	if(options.translate)
-		translateScripts(document, translated);
+	if(options.translate) {
+
+		/*
+
+			Packages the game names while it runs (by a script, from a file of its
+			own) that carry scripts are translated too, and the manifest points
+			their location at the translated copy: the runtime has no JavaScript
+			to run them with.
+
+		*/
+		let helpers = helpersOf(document);
+		let root = path.resolve(options.root != null ? options.root : path.dirname(options.document));
+		let named = [...new Set((JSON.stringify(document).match(/[A-Za-z0-9_\-\/.]+\.json/g) || []))];
+
+		named.forEach(location => {
+
+			let file = path.join(root, location);
+
+			if(!fs.existsSync(file) || !fs.statSync(file).isFile())
+				return;
+
+			let held;
+
+			try { held = JSON.parse(fs.readFileSync(file, "utf8")); } catch(error) { return; }
+
+			if(held == null || typeof held !== "object" || scriptCounts(held).total === 0)
+				return;
+
+			translateScripts(held, translated, ["package " + location], helpers);
+
+			let out = path.join(options.output, "assets", "packages", location.replace(/[\/]/g, "_"));
+
+			fs.mkdirSync(path.dirname(out), { recursive: true });
+			fs.writeFileSync(out, JSON.stringify(held, null, "\t"));
+
+			manifest[location] = "res://assets/packages/" + location.replace(/[\/]/g, "_");
+			log("  package         " + location + " -> translated");
+		});
+
+		translateScripts(document, translated, [], helpers);
+
+		fs.writeFileSync(
+			path.join(options.output, "assets", "manifest.json"),
+			JSON.stringify(manifest, null, "\t")
+		);
+	}
 
 	let refused = translated.filter(entry => !entry.ok);
 

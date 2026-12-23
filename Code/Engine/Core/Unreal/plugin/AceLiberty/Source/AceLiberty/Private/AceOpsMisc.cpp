@@ -13,6 +13,8 @@
 #include "Camera/CameraComponent.h"
 #include "Components/AudioComponent.h"
 #include "Sound/SoundWaveProcedural.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 
 class FUnsupportedOp : public FAceOp
 {
@@ -103,6 +105,86 @@ public:
 		if (I.D[2] != 0 && Loop && Dur > 0) Time = FMath::Fmod(Time, Dur);
 		R.Set(TEXT("playing"), AceJ::B(I.D[2] != 0)); R.Set(TEXT("time"), AceJ::N(Time)); R.Set(TEXT("blocked"), AceJ::B(false));
 	}
+};
+
+// ---------------------------------------------------------------- particles: a small simulation drawn as instanced spheres (one colour between color and color2 for the whole system)
+
+class FParticlesOp : public FAceOp
+{
+public:
+	struct FSim { struct FP { FVector Pos, Vel; float Age, Life, Size; }; TArray<FP> P; double Carry = 0; FRandomStream Rng{ 7 }; };
+	virtual FString Type() const override { return TEXT("particles"); }
+	virtual int Order() const override { return 30; }
+	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
+	{
+		UInstancedStaticMeshComponent* M = NewObject<UInstancedStaticMeshComponent>(Rt.Holder);
+		M->SetupAttachment(Rt.Holder->GetRootComponent());
+		M->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")));
+		M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		M->SetCastShadow(false);
+		M->SetAbsolute(true, true, true);
+		M->RegisterComponent();
+		I.A = M;
+		I.Task = MakeShared<FSim>();
+		Apply(R, M);
+		R.Set(TEXT("loaded"), AceJ::B(true)); R.Set(TEXT("alive"), AceJ::N(0));
+	}
+	static void Range(const FAceRec& R, const TCHAR* K, double A, double B, double& Lo, double& Hi) { double V[2] = { A, B }; AceJ::Vec(AceJ::Get(R.Data, K), 2, V); Lo = V[0]; Hi = V[1]; }
+	void Apply(FAceRec& R, UInstancedStaticMeshComponent* M)
+	{
+		bool Add = R.Str(TEXT("blend"), TEXT("alpha")) == TEXT("add");
+		FLinearColor A = AceCv::Color(AceJ::Get(R.Data, TEXT("color")), FLinearColor::White), B = AceCv::Color(AceJ::Get(R.Data, TEXT("color2")), A);
+		FLinearColor C = FLinearColor::LerpUsingHSV(A, B, 0.5f);
+		UMaterialInterface* Bm = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineDebugMaterials/VertexColorViewMode_ColorOnly.VertexColorViewMode_ColorOnly"));
+		(void)Add; (void)C; (void)Bm;
+		UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+		if (Base) { UMaterialInstanceDynamic* D = UMaterialInstanceDynamic::Create(Base, M); D->SetVectorParameterValue(TEXT("Color"), C); M->SetMaterial(0, D); }
+	}
+	virtual void Change(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override { if (UInstancedStaticMeshComponent* M = Cast<UInstancedStaticMeshComponent>(I.A.Get())) Apply(R, M); }
+	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override { if (UObject* O = I.A.Get()) Cast<UActorComponent>(O)->DestroyComponent(); }
+	virtual void Update(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
+	{
+		UInstancedStaticMeshComponent* M = Cast<UInstancedStaticMeshComponent>(I.A.Get());
+		FSim* S = static_cast<FSim*>(I.Task.Get());
+		USceneComponent* Node = Rt.NodeOf(R.Ent);
+		if (!M || !S || !Node) return;
+		double LifeLo, LifeHi, SpLo, SpHi, SzLo, SzHi;
+		Range(R, TEXT("life"), 1, 2, LifeLo, LifeHi); Range(R, TEXT("speed"), 1, 2, SpLo, SpHi); Range(R, TEXT("size"), 0.2, 0.5, SzLo, SzHi);
+		FVector G = AceCv::P(AceJ::Vec3(R.Data, TEXT("gravity"), FVector::ZeroVector));
+		double Radius = R.Num(TEXT("radius"), 0.3) * 100.0, Rate = R.Bool(TEXT("emitting"), true) ? R.Num(TEXT("rate"), 10) : 0;
+		int32 Cap = (int32)R.Num(TEXT("capacity"), 100);
+		float Dt = (float)Rt.Delta;
+		for (int32 K = S->P.Num() - 1; K >= 0; K--)
+		{
+			FSim::FP& P = S->P[K];
+			P.Age += Dt;
+			if (P.Age >= P.Life) { S->P.RemoveAtSwap(K); continue; }
+			P.Vel += G * Dt; P.Pos += P.Vel * Dt;
+		}
+		S->Carry += Rate * Dt;
+		FVector Origin = Node->GetComponentLocation();
+		while (S->Carry >= 1.0 && S->P.Num() < Cap)
+		{
+			S->Carry -= 1.0;
+			FVector Dir = S->Rng.GetUnitVector();
+			FSim::FP P; P.Pos = Origin + Dir * Radius * S->Rng.FRand(); P.Vel = Dir * (float)(S->Rng.FRandRange(SpLo, SpHi) * 100.0);
+			P.Age = 0; P.Life = (float)S->Rng.FRandRange(LifeLo, LifeHi); P.Size = (float)S->Rng.FRandRange(SzLo, SzHi);
+			S->P.Add(P);
+		}
+		if (S->P.Num() >= Cap) S->Carry = 0;
+		M->ClearInstances();
+		for (const FSim::FP& P : S->P) M->AddInstance(FTransform(FRotator::ZeroRotator, P.Pos, FVector(P.Size * (1.f - 0.5f * P.Age / P.Life))), true);
+		R.Set(TEXT("alive"), AceJ::N(S->P.Num())); R.Set(TEXT("emitting"), AceJ::B(Rate > 0));
+	}
+};
+
+// ---------------------------------------------------------------- speech: no synthesiser is driven here yet, which is what the state says
+
+class FSpeechOp : public FAceOp
+{
+public:
+	virtual FString Type() const override { return TEXT("speech"); }
+	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override { R.Set(TEXT("supported"), AceJ::B(false)); R.Set(TEXT("speaking"), AceJ::B(false)); R.Set(TEXT("loaded"), AceJ::B(true)); }
 };
 
 // ---------------------------------------------------------------- terrain: a height field from an image
@@ -392,5 +474,6 @@ void AceMakeOpsMisc(TArray<TSharedPtr<FAceOp>>& Out)
 	Out.Add(MakeShared<FTerrainOp>()); Out.Add(MakeShared<FStarOp>()); Out.Add(MakeShared<FPlanetOp>());
 	Out.Add(MakeShared<FHttpOp>()); Out.Add(MakeShared<FStorageOp>()); Out.Add(MakeShared<FCommandOp>()); Out.Add(MakeShared<FSocketOp>());
 	Out.Add(MakeShared<FAudioOp>()); Out.Add(AceMakeAnimationOp()); Out.Add(AceMakeScatterOp());
-	for (const TCHAR* T : { TEXT("particles"), TEXT("water"), TEXT("clouds"), TEXT("starfield"), TEXT("speech") }) Out.Add(MakeShared<FUnsupportedOp>(T));
+	Out.Add(MakeShared<FParticlesOp>()); Out.Add(MakeShared<FSpeechOp>());
+	for (const TCHAR* T : { TEXT("water"), TEXT("clouds"), TEXT("starfield") }) Out.Add(MakeShared<FUnsupportedOp>(T));
 }

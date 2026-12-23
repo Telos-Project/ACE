@@ -371,15 +371,18 @@ public:
 			bool B = Rt.GetWorld()->SweepSingleByChannel(Hit, Start, Start + Rem, FQuat::Identity, ECC_Pawn, Sh, Q);
 			if (!B) { Start += Rem; Rem = FVector::ZeroVector; break; }
 			Start += Rem * FMath::Max(0.f, Hit.Time - 0.001f);
-			if (Hit.ImpactNormal.Z > 0.6) { Grounded = true; Normal = Hit.ImpactNormal; }
+			// a hit that begins inside the surface (resting on it) has its own normal; and one with none at all, met going down, is the ground
+			FVector N = Hit.Normal; // the way the capsule is pushed out: right whichever way the surface's triangles are wound
+			if (N.IsNearlyZero()) N = FVector(0, 0, 1);
+			if (N.Z > 0.6) { Grounded = true; Normal = N; }
 			FVector Left = Rem * (1.f - Hit.Time);
-			Rem = FVector::VectorPlaneProject(Left, Hit.ImpactNormal);
+			Rem = FVector::VectorPlaneProject(Left, N);
 		}
 		// a short way down is still the ground, as the character controller of an engine has it
-		if (!Grounded && V.Z <= 0)
+		if (!Grounded && V.Z <= 30)
 		{
 			FHitResult Hit;
-			if (Rt.GetWorld()->SweepSingleByChannel(Hit, Start, Start - FVector(0, 0, 4), FQuat::Identity, ECC_Pawn, Sh, Q) && Hit.ImpactNormal.Z > 0.6) { Grounded = true; Normal = Hit.ImpactNormal; Start -= FVector(0, 0, 4.f * Hit.Time); }
+			if (Rt.GetWorld()->SweepSingleByChannel(Hit, Start, Start - FVector(0, 0, 4), FQuat::Identity, ECC_Pawn, Sh, Q) && (Hit.bStartPenetrating || Hit.Normal.Z > 0.6)) { Grounded = true; Normal = FVector(0, 0, 1); if (!Hit.bStartPenetrating) Start -= FVector(0, 0, 4.f * Hit.Time); }
 		}
 		FVector Moved = Start - Cap;
 		Node->AddWorldOffset(Moved, false);

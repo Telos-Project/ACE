@@ -8,6 +8,7 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Widgets/Images/SImage.h"
@@ -98,6 +99,18 @@ public:
 			F->SetFogInscatteringColor(AceCv::Color(AceJ::Get(Fog, TEXT("color")), FLinearColor(0.5f, 0.6f, 0.7f)));
 		}
 		else if (F) F->SetVisibility(false);
+		// the picture's own settings: the vignette
+		{
+			FObj Post = AceJ::Obj(R.Data, TEXT("post"));
+			UPostProcessComponent* Pp = Cast<UPostProcessComponent>(Rt.Assets.FindRef(TEXT("post")));
+			if (!Pp) { Pp = NewObject<UPostProcessComponent>(Rt.Holder); Pp->SetupAttachment(Rt.Holder->GetRootComponent()); Pp->bUnbound = true; Pp->RegisterComponent(); Rt.Assets.Add(TEXT("post"), Pp); }
+			double Ex = Post.IsValid() ? AceJ::Num(Post, TEXT("exposure"), 1.0) : 1.0;
+			FPostProcessSettings& Ps = Pp->Settings;
+			FObj Fin = Post.IsValid() ? AceJ::Obj(Post, TEXT("finish")) : FObj();
+			FObj Grade = Fin.IsValid() ? AceJ::Obj(Fin, TEXT("grade")) : FObj();
+			double Vig = Post.IsValid() ? AceJ::Num(Post, TEXT("vignette"), 0) : 0;
+			Ps.bOverride_VignetteIntensity = true; Ps.VignetteIntensity = (float)(Vig * 1.5);
+		}
 		// a sky to look at: the atmosphere of the planet, lit by the directional light (the document's own cubemap is not read yet)
 		if (R.Has(TEXT("background")) && !Rt.Assets.Contains(TEXT("sky")))
 		{
@@ -284,6 +297,7 @@ void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E)
 	FString Blend = TEXT("opaque");
 	double Rough = 1, Metal = 0;
 	bool Loaded = true;
+	UTexture* Picture = nullptr; double Tile[2] = { 1, 1 };
 	double Opacity = AceJ::Num(Mr->Data, TEXT("opacity"), 1.0);
 	bool Fades = Mr->Data->HasField(TEXT("opacity"));
 	if (Mat)
@@ -299,8 +313,21 @@ void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E)
 		{
 			FString Loc = B->AsString();
 			FString Lw = Loc.ToLower();
-			if (Lw.EndsWith(TEXT(".mp4")) || Lw.EndsWith(TEXT(".webm")) || Lw.EndsWith(TEXT(".ogv"))) Loaded = false;   // a picture that moves: not yet
-			else if (FAcePix* P = Rt.LoadPixels(Loc)) { FLinearColor A = P->Average(); Col = FLinearColor(Col.R * A.R, Col.G * A.G, Col.B * A.B, Col.A); }
+			if (Lw.EndsWith(TEXT(".mp4")) || Lw.EndsWith(TEXT(".webm")) || Lw.EndsWith(TEXT(".ogv")))
+			{
+				// a picture that moves: the converted file (an MP4 beside the WebM) is played to a media texture
+				FString Path = Rt.Resolve(Loc);
+				if (FPaths::GetExtension(Path).ToLower() == TEXT("mp4")) Picture = AceVideoTexture(Path);
+				Loaded = Picture != nullptr;
+				AceJ::Vec(AceJ::Get(Mat->Data, TEXT("tiling")), 2, Tile);
+			}
+			else if (FAcePix* P = Rt.LoadPixels(Loc))
+			{
+				FString Wrap = AceJ::Str(Mat->Data, TEXT("filter"), TEXT("linear"));
+				Picture = Rt.PictureOf(Loc, Wrap != TEXT("nearest"), Wrap == TEXT("nearest"));
+				if (!Picture) { FLinearColor A = P->Average(); Col = FLinearColor(Col.R * A.R, Col.G * A.G, Col.B * A.B, Col.A); }
+				AceJ::Vec(AceJ::Get(Mat->Data, TEXT("tiling")), 2, Tile);
+			}
 			else Loaded = false;
 		}
 		else if (B.IsValid() && B->Type == EJson::Object) { /* a texture made by the document: its colour is not read */ }
@@ -310,7 +337,9 @@ void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E)
 	const TCHAR* Path = Unlit ? TEXT("/Engine/EngineDebugMaterials/M_SimpleUnlitTranslucent.M_SimpleUnlitTranslucent")
 		: Blend == TEXT("blend") ? TEXT("/Engine/EngineDebugMaterials/M_SimpleTranslucent.M_SimpleTranslucent")
 		: TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial");
-	UMaterialInterface* Bm = Base(Path);
+	UMaterialInterface* Bm = nullptr;
+	if (Picture) Bm = AceTexturedBase(Unlit, Blend == TEXT("blend"));
+	if (!Bm) { Picture = nullptr; Bm = Base(Path); }
 	if (!Bm) { if (Mat) Mat->Set(TEXT("loaded"), AceJ::B(false)); return; }
 	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Bm, M);
 	FLinearColor C = Col;
@@ -320,6 +349,7 @@ void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E)
 	Mid->SetScalarParameterValue(TEXT("Opacity"), C.A);
 	Mid->SetScalarParameterValue(TEXT("Roughness"), (float)Rough);
 	Mid->SetScalarParameterValue(TEXT("Metallic"), (float)Metal);
+	if (Picture) { Mid->SetTextureParameterValue(TEXT("BaseTex"), Picture); Mid->SetVectorParameterValue(TEXT("Tiling"), FLinearColor((float)Tile[0], (float)Tile[1], 0, 0)); }
 	M->SetMaterial(0, Mid);
 	if (Mat) Mat->Set(TEXT("loaded"), AceJ::B(Loaded));
 }
@@ -386,7 +416,7 @@ public:
 			double Rel[3] = { HP[0], HP[1], HP[2] };
 			if (Holder != R.Ent) { Rel[0] += Sc * At[0]; Rel[1] += Sc * At[1]; Rel[2] += Sc * At[2]; } else Sc = 1;
 			double D = FMath::Max(0.01, -Rel[2]);
-			double Tv = FMath::Tan(Rt.View->GetCameraComponent()->FieldOfView * PI / 360.0), Asp = Vp.X / Vp.Y;
+			double Tv = FMath::Tan((Rt.MainCamera.IsValid() ? Rt.MainCamera->FieldOfView : 60.f) * PI / 360.0), Asp = Vp.X / Vp.Y;
 			At[0] = 0.5 + Rel[0] / (D * 2 * Tv * Asp); At[1] = 0.5 + Rel[1] / (D * 2 * Tv);
 			Share = Size * Sc / (D * 2 * Tv); WrapShare = Wrap * Sc / (D * 2 * Tv * Asp);
 		}
@@ -600,8 +630,8 @@ public:
 		FLinearColor Col = AceCv::Color(AceJ::Get(R.Data, TEXT("color")), FLinearColor::White);
 		double Inten = R.Num(TEXT("intensity"), 1);
 		if (ULightComponent* Lc = Cast<ULightComponent>(L)) Lc->SetLightColor(Col);
-		if (USkyLightComponent* S = Cast<USkyLightComponent>(L)) { S->SetIntensity((float)(Inten * 1.2)); S->SetLowerHemisphereColor(Col * 0.5f); S->RecaptureSky(); return; }
-		if (UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(L)) { D->SetAtmosphereSunLight(true); D->SetIntensity((float)(Inten * 1.8)); D->SetCastShadows(R.Has(TEXT("shadow"))); return; }
+		if (USkyLightComponent* S = Cast<USkyLightComponent>(L)) { S->SetIntensity((float)(Inten * 0.8)); S->SetLowerHemisphereColor(Col * 0.5f); S->RecaptureSky(); return; }
+		if (UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(L)) { D->SetAtmosphereSunLight(true); D->SetIntensity((float)(Inten * 0.9)); D->SetCastShadows(R.Has(TEXT("shadow"))); return; }
 		if (USpotLightComponent* Sp = Cast<USpotLightComponent>(L)) { Sp->SetOuterConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI)); Sp->SetInnerConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI * 0.7)); }
 		if (UPointLightComponent* P = Cast<UPointLightComponent>(L))
 		{

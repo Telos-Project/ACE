@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const third = path.resolve(here, "..", "plugin", "AceLiberty", "Source", "ThirdParty", "quickjs");
 const VERSION = "v0.18.0";
@@ -51,4 +52,15 @@ export async function ensureGltf() {
 	fs.rmSync(gltfDir, { recursive: true, force: true });
 	fs.cpSync(path.join(tmp, "glTFRuntime-" + GLTF_COMMIT), gltfDir, { recursive: true });
 	fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+// ffmpeg (ffmpeg-static from npm, kept in this adapter's folder): the exporter writes a WAV beside each MP3/OGG/FLAC and an MP4 beside each WebM, which is what the engine's audio and Media Framework read.
+export function ensureFfmpeg() {
+	const root = path.resolve(here, "..");
+	const find = () => { try { return createRequire(path.join(root, "x.js"))("ffmpeg-static"); } catch (e) { return null; } };
+	let f = find();
+	if (f) return f;
+	console.log("fetching ffmpeg-static (npm install) ...");
+	spawnSync("npm", ["install", "--no-audit", "--no-fund", "--no-package-lock"], { cwd: root, stdio: "inherit", shell: true });
+	return find();
 }

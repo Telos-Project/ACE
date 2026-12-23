@@ -6,7 +6,7 @@ public class AceLiberty : ModuleRules
 	public AceLiberty(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "Json", "HTTP", "ProceduralMeshComponent", "PhysicsCore", "ImageWrapper", "RenderCore", "Slate", "SlateCore" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "Json", "HTTP", "ProceduralMeshComponent", "PhysicsCore", "ImageWrapper", "RenderCore", "Slate", "SlateCore", "Media", "MediaAssets" });
 		// models are read by glTFRuntime when it is a plugin beside this one
 		bool gltf = Directory.Exists(Path.GetFullPath(Path.Combine(PluginDirectory, "..", "glTFRuntime")));
 		if (gltf) PrivateDependencyModuleNames.Add("glTFRuntime");

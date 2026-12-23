@@ -248,6 +248,8 @@ public:
 	FAceEnt* EntityOfComponent(const UPrimitiveComponent* C) const;
 	FAceInst* InstOf(const FAceRec* R);
 	FAcePix* LoadPixels(const FString& Location);
+	class UTexture2D* PictureOf(const FString& Location, bool Repeat, bool Nearest);
+	TMap<FString, UTexture2D*> Pictures;
 	bool EntOn(const FAceEnt* E) const;
 	void PlaceInView(FAceEnt* E, USceneComponent* N, const FString& Space);
 	UFUNCTION() void OnHit(UPrimitiveComponent* HitComp, AActor* Other, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit);
@@ -275,6 +277,9 @@ private:
 void AceMakeOps(TArray<TSharedPtr<FAceOp>>& Out);
 // The mesh's appearance is the material's, so the two meet here
 void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E);
+class UMaterialInterface* AceTexturedBase(bool Unlit, bool Translucent);
+class UTexture* AceVideoTexture(const FString& Path);
+class UTexture2D* AceMakeTexture(const FAcePix& P, bool Repeat, bool Nearest);
 
 // The drive (AceDrive.cpp)
 void AceDriveBegin(UAceSubsystem& Rt, const FString& Path);

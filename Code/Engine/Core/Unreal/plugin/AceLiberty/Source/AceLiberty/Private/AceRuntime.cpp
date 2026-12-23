@@ -82,7 +82,12 @@ bool UAceSubsystem::Load(const FString& GamePath)
 FString UAceSubsystem::Resolve(const FString& L) const
 {
 	if (L.StartsWith(TEXT("http://")) || L.StartsWith(TEXT("https://")) || !FPaths::IsRelative(L)) return L;
-	return FPaths::ConvertRelativePathToFull(Base, L);
+	FString Full = FPaths::ConvertRelativePathToFull(Base, L);
+	// the exporter writes a WAV beside other audio and an MP4 beside a WebM; those are what the engine reads
+	FString Ext = FPaths::GetExtension(Full).ToLower();
+	if (Ext == TEXT("mp3") || Ext == TEXT("ogg") || Ext == TEXT("oga") || Ext == TEXT("flac") || Ext == TEXT("aac") || Ext == TEXT("m4a")) { FString W = FPaths::ChangeExtension(Full, TEXT("wav")); if (FPaths::FileExists(W)) return W; }
+	if (Ext == TEXT("webm") || Ext == TEXT("ogv")) { FString M = FPaths::ChangeExtension(Full, TEXT("mp4")); if (FPaths::FileExists(M)) return M; }
+	return Full;
 }
 
 void UAceSubsystem::Fail(FAceRec* R, const FString& Hook, const FString& Msg)
@@ -224,6 +229,8 @@ void UAceSubsystem::WriteReserved(double Dt)
 	float Mx = 0, My = 0;
 	APlayerController* Pc = UGameplayStatics::GetPlayerController(GetWorld(), 0);
 	TArray<FString> Digital;
+	// the engine's stand-in pawn (a ball that answers the keys) is not part of any document
+	if (Pc && Pc->GetPawn()) { APawn* Stand = Pc->GetPawn(); Pc->UnPossess(); Stand->Destroy(); if (View) Pc->SetViewTarget(View); }
 	if (Pc && !PointerSeen) { Pc->bShowMouseCursor = true; FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false); Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock); Pc->SetInputMode(Mode); }
 	if (Pc) { Pc->GetMousePosition(Mx, My); if (Pc->IsInputKeyDown(EKeys::LeftMouseButton)) Digital.Add(TEXT("button0")); if (Pc->IsInputKeyDown(EKeys::RightMouseButton)) Digital.Add(TEXT("button2")); }
 	Pd->SetField(TEXT("digital"), AceJ::StrArr(Digital)); Pd->SetField(TEXT("pressed"), AceJ::StrArr({})); Pd->SetField(TEXT("released"), AceJ::StrArr({}));
@@ -442,7 +449,7 @@ void UAceSubsystem::PlaceInView(FAceEnt* E, USceneComponent* N, const FString& S
 	if (Space == TEXT("camera")) L = AceCv::P(P);
 	else
 	{
-		double Fov = View->GetCameraComponent()->FieldOfView * PI / 180.0;
+		double Fov = (MainCamera.IsValid() ? MainCamera->FieldOfView : 60.f) * PI / 180.0;
 		double H = 2 * FMath::Tan(Fov / 2), W = H * View->GetCameraComponent()->AspectRatio;
 		L = AceCv::P(FVector((P.X - 0.5) * W, (P.Y - 0.5) * H, -1.0));
 	}
@@ -473,7 +480,20 @@ void UAceSubsystem::UpdateView()
 	UCameraComponent* Vc = View->GetCameraComponent();
 	// the view is the first camera, by order, of those that are switched on
 	View->SetActorLocationAndRotation(Cam->GetComponentLocation(), Cam->GetComponentRotation(), false, nullptr, ETeleportType::TeleportPhysics);
-	Vc->SetFieldOfView(Cam->FieldOfView);
+	// a document's field of view is the vertical one; the engine's is the horizontal
+	{ FVector2D Vp(16, 9); if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Vp); double Asp = Vp.Y > 1 ? Vp.X / Vp.Y : 16.0 / 9.0; Vc->SetFieldOfView((float)(2.0 * FMath::Atan(FMath::Tan(Cam->FieldOfView * PI / 360.0) * Asp) * 180.0 / PI)); }
 	Vc->SetProjectionMode(Cam->ProjectionMode);
 	Vc->SetOrthoWidth(Cam->OrthoWidth);
+	// the engine moves the view back to a pawn or the controller when one is made or lost
+	if (APlayerController* Pc = UGameplayStatics::GetPlayerController(GetWorld(), 0)) if (Pc->GetViewTarget() != View) Pc->SetViewTarget(View);
+}
+
+UTexture2D* UAceSubsystem::PictureOf(const FString& Location, bool Repeat, bool Nearest)
+{
+	FString Key = Location + (Repeat ? TEXT("|r") : TEXT("|c")) + (Nearest ? TEXT("|n") : TEXT("|l"));
+	if (UTexture2D** Found = Pictures.Find(Key)) return *Found;
+	FAcePix* P = LoadPixels(Location);
+	UTexture2D* T = P ? AceMakeTexture(*P, Repeat, Nearest) : nullptr;
+	Pictures.Add(Key, T);
+	return T;
 }
