@@ -13,6 +13,7 @@
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionComponentMask.h"
 #include "Materials/MaterialExpressionAppendVector.h"
 #endif
@@ -27,29 +28,34 @@ template <class T> static T* Ex(UMaterial* M, int32 X, int32 Y)
 }
 #endif
 
-// Parameters: Color (rgba), Tiling (rg), BaseTex, Roughness, Metallic. Unlit shows colour x picture as light; Translucent uses Color.a x the picture's alpha as opacity.
-UMaterialInterface* AceTexturedBase(bool Unlit, bool Translucent)
+// Parameters: Color (rgba), Scale and Offset (rg; the picture's v runs down, so the standard's v-up window is written into them), BaseTex, Roughness, Metallic. Unlit shows colour x picture as light; Translucent uses Color.a x the picture's alpha as opacity.
+UMaterialInterface* AceTexturedBase(bool Unlit, int32 Mode)
 {
 #if WITH_EDITOR
-	static TWeakObjectPtr<UMaterial> Cache[4];
-	int32 Slot = (Unlit ? 1 : 0) + (Translucent ? 2 : 0);
+	static TWeakObjectPtr<UMaterial> Cache[6];
+	int32 Slot = (Unlit ? 1 : 0) + Mode * 2;
 	if (Cache[Slot].IsValid()) return Cache[Slot].Get();
 	UMaterial* M = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
 	M->AddToRoot();
 	M->bUsedWithInstancedStaticMeshes = true; M->bUsedWithSkeletalMesh = false;
 	M->TwoSided = true;
 	if (Unlit) M->SetShadingModel(MSM_Unlit);
-	if (Translucent) M->BlendMode = BLEND_Translucent;
+	if (Mode == 1) M->BlendMode = BLEND_Translucent;
+	if (Mode == 2) M->BlendMode = BLEND_Masked;
 	UMaterialExpressionVectorParameter* Col = Ex<UMaterialExpressionVectorParameter>(M, -900, 0); Col->ParameterName = TEXT("Color"); Col->DefaultValue = FLinearColor::White;
-	UMaterialExpressionVectorParameter* Til = Ex<UMaterialExpressionVectorParameter>(M, -900, 200); Til->ParameterName = TEXT("Tiling"); Til->DefaultValue = FLinearColor(1, 1, 0, 0);
+	UMaterialExpressionVectorParameter* Til = Ex<UMaterialExpressionVectorParameter>(M, -900, 200); Til->ParameterName = TEXT("Scale"); Til->DefaultValue = FLinearColor(1, -1, 0, 0);
+	UMaterialExpressionVectorParameter* Off = Ex<UMaterialExpressionVectorParameter>(M, -900, 300); Off->ParameterName = TEXT("Offset"); Off->DefaultValue = FLinearColor(0, 1, 0, 0);
+	UMaterialExpressionComponentMask* Om = Ex<UMaterialExpressionComponentMask>(M, -700, 300); Om->R = true; Om->G = true; Om->B = false; Om->A = false; Om->Input.Connect(0, Off);
 	UMaterialExpressionTextureCoordinate* Uv = Ex<UMaterialExpressionTextureCoordinate>(M, -900, 400);
 	UMaterialExpressionComponentMask* Tm = Ex<UMaterialExpressionComponentMask>(M, -700, 200); Tm->R = true; Tm->G = true; Tm->B = false; Tm->A = false; Tm->Input.Connect(0, Til);
 	UMaterialExpressionMultiply* Uvt = Ex<UMaterialExpressionMultiply>(M, -650, 300);
 	Uvt->A.Connect(0, Uv); Uvt->B.Connect(0, Tm);
+	UMaterialExpressionAdd* Uvo = Ex<UMaterialExpressionAdd>(M, -550, 300);
+	Uvo->A.Connect(0, Uvt); Uvo->B.Connect(0, Om);
 	UMaterialExpressionTextureSampleParameter2D* Tex = Ex<UMaterialExpressionTextureSampleParameter2D>(M, -450, 200);
 	Tex->ParameterName = TEXT("BaseTex");
 	Tex->Texture = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture"));
-	Tex->Coordinates.Connect(0, Uvt);
+	Tex->Coordinates.Connect(0, Uvo);
 	UMaterialExpressionMultiply* Rgb = Ex<UMaterialExpressionMultiply>(M, -200, 0);
 	Rgb->A.Connect(0, Col); Rgb->B.Connect(0, Tex);   // output 0 is rgb of each
 	if (Unlit) M->GetEditorOnlyData()->EmissiveColor.Connect(0, Rgb); else M->GetEditorOnlyData()->BaseColor.Connect(0, Rgb);
@@ -59,10 +65,16 @@ UMaterialInterface* AceTexturedBase(bool Unlit, bool Translucent)
 		UMaterialExpressionScalarParameter* Me = Ex<UMaterialExpressionScalarParameter>(M, -200, 350); Me->ParameterName = TEXT("Metallic"); Me->DefaultValue = 0.f;
 		M->GetEditorOnlyData()->Roughness.Connect(0, Ro); M->GetEditorOnlyData()->Metallic.Connect(0, Me);
 	}
-	if (Translucent)
+	if (Mode == 1)
 	{
 		UMaterialExpressionScalarParameter* Op = Ex<UMaterialExpressionScalarParameter>(M, -200, 500); Op->ParameterName = TEXT("Opacity"); Op->DefaultValue = 1.f;
-		M->GetEditorOnlyData()->Opacity.Connect(0, Op);
+		UMaterialExpressionMultiply* Oa = Ex<UMaterialExpressionMultiply>(M, 0, 500); Oa->A.Connect(0, Op); Oa->B.Connect(4, Tex);   // the picture's alpha is its output 4
+		M->GetEditorOnlyData()->Opacity.Connect(0, Oa);
+	}
+	if (Mode == 2)
+	{
+		M->OpacityMaskClipValue = 0.5f;
+		M->GetEditorOnlyData()->OpacityMask.Connect(4, Tex);
 	}
 	M->PostEditChange();
 	Cache[Slot] = M;

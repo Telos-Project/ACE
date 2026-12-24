@@ -63,6 +63,8 @@ public:
 			FVector Mn = AceJ::Vec3(Bo, TEXT("min"), FVector(-0.5)), Mx = AceJ::Vec3(Bo, TEXT("max"), FVector(0.5));
 			Ext = (Mx - Mn) * 0.5; Cen = (Mx + Mn) * 0.5;
 		}
+		// a terrain made from a picture is its own collision: the mesh carries it
+		if (Shape == TEXT("heightmap")) { R.Set(TEXT("contacts"), MakeShared<FJsonValueArray>(TArray<FVal>())); return; }
 		FVal Sz = AceJ::Get(R.Data, TEXT("size")); double S3[3];
 		bool Has = Sz.IsValid() && (Sz->Type == EJson::Number || AceJ::Vec(Sz, 3, S3));
 		FVector Size = Ext * 2;

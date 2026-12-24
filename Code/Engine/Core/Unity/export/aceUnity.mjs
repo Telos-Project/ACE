@@ -7,6 +7,7 @@ import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureDeps } from "./deps.mjs";
+import { fetchRemote } from "./remote.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkg = path.resolve(here, "..", "package");
 const args = process.argv.slice(2);
@@ -38,6 +39,7 @@ async function build() {
 	fs.mkdirSync(sa, { recursive: true });
 	copy(path.join(gameDir, "game.json"), path.join(sa, "game.json"));
 	if (fs.existsSync(path.join(gameDir, "assets"))) copy(path.join(gameDir, "assets"), path.join(sa, "assets"));
+	await fetchRemote(sa);
 	const exe = path.join(outDir, "player", "ace.exe");
 	fs.rmSync(path.join(outDir, "player"), { recursive: true, force: true });
 	const log = path.join(outDir, "build.log");

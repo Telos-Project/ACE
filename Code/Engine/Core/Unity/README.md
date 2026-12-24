@@ -33,3 +33,5 @@ Fetched automatically from nuget.org the first time `build` (or the compile chec
 The exporter also adds [glTFast](https://github.com/atteneder/glTFast) 6.0.0 (`com.unity.cloud.gltfast`, Apache-2.0) to the project's package manifest; Unity downloads it from its own registry. It reads glTF/GLB models (`mesh` with `source`, `scatter`) and their animation. Without it the package still builds, but models are not shown.
 
 If you use the package without the exporter, place `Jint.dll` and `Acornima.dll` (netstandard2.0 builds) in that folder yourself.
+
+Places the document names on the web (a model, a picture, a sound) are fetched when the game is built, into `assets/remote`, and `assets/remote.json` maps each location to its file; the player never goes to the network.

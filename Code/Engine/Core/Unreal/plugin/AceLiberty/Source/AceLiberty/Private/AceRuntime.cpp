@@ -1,5 +1,6 @@
 // The runtime: it owns the document, runs the scripts, and each frame makes the Unreal scene what the document says (ACE Liberty 2.2.6).
 #include "AceCore.h"
+#include "Components/DirectionalLightComponent.h"
 #include "Engine/World.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Engine.h"
@@ -68,6 +69,12 @@ bool UAceSubsystem::Load(const FString& GamePath)
 	FString Text;
 	if (!FFileHelper::LoadFileToString(Text, *GamePath)) return false;
 	Base = FPaths::GetPath(GamePath);
+	{
+		// the places the document names on the web were fetched when the game was built
+		FString RemoteText;
+		if (FFileHelper::LoadFileToString(RemoteText, *FPaths::Combine(Base, TEXT("assets"), TEXT("remote.json"))))
+			if (FObj Rm = AceJ::Parse(RemoteText)) for (const auto& KV : Rm->Values) { FString Got; if (KV.Value.IsValid() && KV.Value->TryGetString(Got)) { FString K = FString(KV.Key); Remote.Add(K, Got); } }
+	}
 	Root = AceJ::Parse(Text);
 	if (!Root.IsValid()) return false;
 	FObj Pk = AceJ::Ensure(Root, TEXT("packages"));
@@ -81,6 +88,7 @@ bool UAceSubsystem::Load(const FString& GamePath)
 
 FString UAceSubsystem::Resolve(const FString& L) const
 {
+	if (const FString* Got = Remote.Find(L)) return Resolve(*Got);
 	if (L.StartsWith(TEXT("http://")) || L.StartsWith(TEXT("https://")) || !FPaths::IsRelative(L)) return L;
 	FString Full = FPaths::ConvertRelativePathToFull(Base, L);
 	// the exporter writes a WAV beside other audio and an MP4 beside a WebM; those are what the engine reads
@@ -127,6 +135,21 @@ void UAceSubsystem::Tick(float DeltaTime)
 	if (Frame == 1) Js->Run(TEXT("start"));
 	Js->Run(TEXT("update")); Mark(TEXT("script"));
 	Reconcile(); Mark(TEXT("reconcile"));
+	if (HasWorldText && !TextLightDone && Frame >= 3)
+	{
+		// a lettering in a scene with no light of its own would be black on black: it gets a light of its own
+		TextLightDone = true;
+		bool Lit = false;
+		for (TObjectIterator<ULightComponentBase> L; L; ++L) if (L->GetWorld() == GetWorld() && !L->HasAnyFlags(RF_ClassDefaultObject) && L->IsRegistered()) { Lit = true; break; }
+		if (!Lit)
+		{
+			UDirectionalLightComponent* Dl = NewObject<UDirectionalLightComponent>(Holder);
+			Dl->SetMobility(EComponentMobility::Movable); Dl->SetupAttachment(Holder->GetRootComponent());
+			Dl->SetWorldRotation(FRotator(0, 0, 0)); Dl->SetIntensity(3.f); Dl->SetAtmosphereSunLight(false);
+			Dl->RegisterComponent();
+			Assets.Add(TEXT("textlight"), Dl);
+		}
+	}
 	for (FAceEnt* E : Ents) WriteEntityState(E);
 	for (TSharedPtr<FAceOp>& Op : Ops)
 		for (FAceRec* R : Recs)
@@ -217,6 +240,10 @@ void UAceSubsystem::WriteReserved(double Dt)
 	if (Size.X < 1 || Size.Y < 1) Size = FVector2D(1280, 720);
 	Disp->SetField(TEXT("size"), AceJ::Arr({ Size.X, Size.Y })); Disp->SetNumberField(TEXT("aspect"), Size.X / Size.Y); Disp->SetNumberField(TEXT("pixelRatio"), 1.0);
 	Disp->SetBoolField(TEXT("gesture"), true); Disp->SetBoolField(TEXT("fullscreen"), false);
+	Disp->SetBoolField(TEXT("locked"), CursorLocked); Disp->SetBoolField(TEXT("focused"), true); Disp->SetNumberField(TEXT("ratio"), 1.0);
+	if (Dt > 1e-4) SmoothFps = SmoothFps <= 0 ? 1.0 / Dt : SmoothFps * 0.9 + (1.0 / Dt) * 0.1;
+	Disp->SetNumberField(TEXT("fps"), FMath::RoundToDouble(SmoothFps));
+	{ FObj Xr = MakeShared<FJsonObject>(); Xr->SetBoolField(TEXT("presenting"), false); Disp->SetObjectField(TEXT("xr"), Xr); }
 	FObj Cu = AceJ::Ensure(AceJ::Ensure(Eng, TEXT("packages")), TEXT("controllers"));
 	FObj Cut = AceJ::Ensure(Cu, TEXT("utilities"));
 	FObj Kb = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Cut, TEXT("keyboard-0")), TEXT("properties")), TEXT("state"));
@@ -231,14 +258,18 @@ void UAceSubsystem::WriteReserved(double Dt)
 	TArray<FString> Digital;
 	// the engine's stand-in pawn (a ball that answers the keys) is not part of any document
 	if (Pc && Pc->GetPawn()) { APawn* Stand = Pc->GetPawn(); Pc->UnPossess(); Stand->Destroy(); if (View) Pc->SetViewTarget(View); }
-	if (Pc && !PointerSeen) { Pc->bShowMouseCursor = true; FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false); Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock); Pc->SetInputMode(Mode); }
+	FObj DispData = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Uts, TEXT("display")), TEXT("properties")), TEXT("data"));
+	bool WantLock = AceJ::Str(DispData, TEXT("cursor"), TEXT("default")) == TEXT("locked");
+	bool CursorJustChanged = (WantLock != CursorLocked);
+	if (Pc && WantLock != CursorLocked) { CursorLocked = WantLock; if (WantLock) { Pc->bShowMouseCursor = false; Pc->SetInputMode(FInputModeGameOnly()); } else PointerSeen = false; }
+	if (Pc && !PointerSeen && !CursorLocked) { Pc->bShowMouseCursor = true; FInputModeGameAndUI Mode; Mode.SetHideCursorDuringCapture(false); Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock); Pc->SetInputMode(Mode); }
 	if (Pc) { Pc->GetMousePosition(Mx, My); if (Pc->IsInputKeyDown(EKeys::LeftMouseButton)) Digital.Add(TEXT("button0")); if (Pc->IsInputKeyDown(EKeys::RightMouseButton)) Digital.Add(TEXT("button2")); }
 	Pd->SetField(TEXT("digital"), AceJ::StrArr(Digital)); Pd->SetField(TEXT("pressed"), AceJ::StrArr({})); Pd->SetField(TEXT("released"), AceJ::StrArr({}));
 	FObj An = MakeShared<FJsonObject>();
 	An->SetNumberField(TEXT("x"), Mx / Size.X); An->SetNumberField(TEXT("y"), 1.0 - My / Size.Y); // how far it moved this frame, in shares of the screen (up is positive): the controller's own count, which the position does not give while the cursor is captured
 	float Ddx = 0, Ddy = 0;
 	if (Pc) Pc->GetInputMouseDelta(Ddx, Ddy);
-	if (Ddx == 0 && Ddy == 0 && PointerSeen) { Ddx = Mx - PrevMx; Ddy = -(My - PrevMy); }
+	if (Ddx == 0 && Ddy == 0 && PointerSeen && !CursorLocked && !CursorJustChanged) { Ddx = Mx - PrevMx; Ddy = -(My - PrevMy); }
 	An->SetNumberField(TEXT("dx"), Ddx / Size.X); An->SetNumberField(TEXT("dy"), Ddy / Size.Y);
 	PrevMx = Mx; PrevMy = My; PointerSeen = true;
 	Pd->SetObjectField(TEXT("analog"), An);
@@ -484,6 +515,16 @@ void UAceSubsystem::UpdateView()
 	{ FVector2D Vp(16, 9); if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Vp); double Asp = Vp.Y > 1 ? Vp.X / Vp.Y : 16.0 / 9.0; Vc->SetFieldOfView((float)(2.0 * FMath::Atan(FMath::Tan(Cam->FieldOfView * PI / 360.0) * Asp) * 180.0 / PI)); }
 	Vc->SetProjectionMode(Cam->ProjectionMode);
 	Vc->SetOrthoWidth(Cam->OrthoWidth);
+	// a flat picture (an orthographic view: pixel art, a table, a court) is shown in the colours the document gives, not through a film curve
+	{
+		bool Flat = Cam->ProjectionMode == ECameraProjectionMode::Orthographic;
+		FPostProcessSettings& P = Vc->PostProcessSettings;
+		Vc->PostProcessBlendWeight = Flat ? 1.f : 0.f;
+		if (GEngine && GEngine->GameViewport) { FEngineShowFlags& Sf = GEngine->GameViewport->EngineShowFlags; Sf.SetTonemapper(!Flat); Sf.SetEyeAdaptation(!Flat); Sf.SetBloom(!Flat); Sf.SetVignette(!Flat); Sf.SetGrain(!Flat); }
+		P.bOverride_FilmSlope = P.bOverride_FilmToe = P.bOverride_FilmShoulder = P.bOverride_FilmBlackClip = P.bOverride_FilmWhiteClip = true;
+		P.bOverride_BloomIntensity = true; P.BloomIntensity = 0.f; P.bOverride_LensFlareIntensity = true; P.LensFlareIntensity = 0.f; P.bOverride_AmbientOcclusionIntensity = true; P.AmbientOcclusionIntensity = 0.f;
+		P.FilmSlope = 1.f; P.FilmToe = 0.f; P.FilmShoulder = 0.f; P.FilmBlackClip = 0.f; P.FilmWhiteClip = 0.f;
+	}
 	// the engine moves the view back to a pawn or the controller when one is made or lost
 	if (APlayerController* Pc = UGameplayStatics::GetPlayerController(GetWorld(), 0)) if (Pc->GetViewTarget() != View) Pc->SetViewTarget(View);
 }

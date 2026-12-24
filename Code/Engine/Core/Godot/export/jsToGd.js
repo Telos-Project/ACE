@@ -1033,9 +1033,19 @@ class Translator {
 				if(node.callee.type === "Identifier" && node.callee.name === "Object")
 					return "{}";
 
-				throw new Unsupported(node, "new is only taken of Date");
+				if(node.callee.type === "Identifier" && node.callee.name === "Set")
+					return "_js_new_set(" + (node.arguments.length > 0 ? this.expression(node.arguments[0]) : "null") + ")";
+
+				if(node.callee.type === "Identifier" && node.callee.name === "Array")
+					return node.arguments.length === 1 ? "_js_new_array(" + this.expression(node.arguments[0]) + ")" : "[" + node.arguments.map(entry => this.expression(entry)).join(", ") + "]";
+
+				throw new Unsupported(node, "new is only taken of Date, Object and Array");
 
 			case "ArrayExpression":
+
+				if(node.elements.some(entry => entry != null && entry.type === "SpreadElement"))
+					return "_js_flat([" + node.elements.map(entry =>
+						entry.type === "SpreadElement" ? "_js_spread(" + this.expression(entry.argument) + ")" : "[" + this.expression(entry) + "]").join(", ") + "])";
 
 				return "[" + node.elements.map(entry =>
 					entry == null ? "null" : this.expression(entry)).join(", ") + "]";
@@ -1078,6 +1088,9 @@ class Translator {
 
 				if(node.operator === "~")
 					return "(~int(" + this.expression(node.argument) + "))";
+
+				if(node.operator === "void")
+					return "null";
 
 				if(node.operator === "typeof")
 					return "_js_typeof(" + this.expression(node.argument) + ")";
@@ -1193,6 +1206,9 @@ class Translator {
 		if(!node.computed && node.property.name === "length")
 			return "_js_len(" + this.expression(object) + ")";
 
+		if(!node.computed && node.property.name === "size")
+			return "_js_size(" + this.expression(object) + ")";
+
 		/*
 
 			A field that is not there reads as nothing in JavaScript, and a
@@ -1227,10 +1243,12 @@ class Translator {
 				return "_js_mod(" + left + ", " + right + ")";
 
 			case "===": case "==":
-				return "(" + left + " == " + right + ")";
+				if(isNum(node.left) && isNum(node.right)) return "(" + left + " == " + right + ")";
+				return "_js_eq(" + left + ", " + right + ")";
 
 			case "!==": case "!=":
-				return "(" + left + " != " + right + ")";
+				if(isNum(node.left) && isNum(node.right)) return "(" + left + " != " + right + ")";
+				return "(not _js_eq(" + left + ", " + right + "))";
 
 			case "<": case ">": case "<=": case ">=":
 
@@ -1512,10 +1530,29 @@ class Translator {
 
 		let object = this.expression(host);
 
+		/* An object the script made may carry a function of the same name as a built-in (L.fill, set.add): when the object holds one, that is what is called. */
+		const OWN = ["push", "pop", "add", "has", "fill", "shift", "indexOf", "includes", "join", "slice", "concat", "replace", "test", "trim"];
+
+		if(OWN.includes(name) && /^_v_\w+$|^_js_get\((_v_\w+|_js_get\([^()]*\)), "\w+"\)$/.test(object)) {
+
+			let builtIn = this.builtInMethod(object, name, args, node);
+
+			if(builtIn != null)
+				return "(_js_invoke(" + object + ", " + JSON.stringify(name) + ", [" + args.join(", ") + "]) if _js_has_fn(" + object + ", " + JSON.stringify(name) + ") else " + builtIn + ")";
+		}
+
+		return this.builtInMethod(object, name, args, node);
+	}
+
+	builtInMethod(object, name, args, node) {
+
 		switch(name) {
 
 			case "push": return "_js_push(" + object + ", " + args.join(", ") + ")";
 			case "pop": return "_js_pop(" + object + ")";
+			case "add": return "_js_set_add(" + object + ", " + args[0] + ")";
+			case "has": return "_js_set_has(" + object + ", " + args[0] + ")";
+			case "fill": return "_js_fill(" + object + ", " + args[0] + ", " + (args[1] || "0") + ", " + (args[2] != null ? args[2] : "null") + ")";
 			case "shift": return "_js_shift(" + object + ")";
 			case "indexOf": return "_js_index_of(" + object + ", " + args[0] + ")";
 			case "includes": return "(_js_index_of(" + object + ", " + args[0] + ") >= 0)";
@@ -1556,6 +1593,10 @@ class Translator {
 				throw new Unsupported(node,
 					"forEach is only taken where its result is not used");
 		}
+
+		/* a function the document keeps in an object of its own (L.set(x, y, c)) is called by its name */
+		if(!node.callee.computed || node.callee.property.type === "Literal")
+			return "_js_invoke(" + object + ", " + JSON.stringify(name) + ", [" + args.join(", ") + "])";
 
 		throw new Unsupported(node, "the method " + name + " is not translated");
 	}
@@ -1763,6 +1804,89 @@ func _js_assign(parts: Array):
 			for k in each.keys():
 				out[k] = each[k]
 	return out
+
+
+func _js_has_fn(o, name) -> bool:
+	return o is Dictionary and o.has(name) and o[name] is Callable
+
+
+func _js_invoke(o, name, args):
+	if o is Dictionary and o.has(name) and o[name] is Callable:
+		return o[name].callv(args)
+	push_warning("ACE: " + str(name) + " is not a function of that object")
+	return null
+
+
+## Equal as JavaScript has it: numbers by value, other things only when they are of one kind (GDScript refuses to compare a number with a string at all).
+func _js_eq(a, b):
+	var ta = typeof(a)
+	var tb = typeof(b)
+	if ta == tb:
+		return a == b
+	if (ta == TYPE_INT or ta == TYPE_FLOAT) and (tb == TYPE_INT or tb == TYPE_FLOAT):
+		return float(a) == float(b)
+	if (ta == TYPE_STRING or ta == TYPE_STRING_NAME) and (tb == TYPE_STRING or tb == TYPE_STRING_NAME):
+		return str(a) == str(b)
+	return false
+
+
+## A Set is a dictionary whose keys are its members.
+func _js_new_set(from):
+	var made = {}
+	if from is Array:
+		for v in from:
+			made[v] = true
+	return made
+
+
+func _js_set_add(o, v):
+	if o is Dictionary:
+		o[v] = true
+	return o
+
+
+func _js_set_has(o, v):
+	if o is Dictionary:
+		return o.has(v)
+	if o is Array:
+		return o.has(v)
+	return false
+
+
+func _js_size(o):
+	if o is Dictionary:
+		return o["size"] if o.has("size") else o.size()
+	if o is Array:
+		return o.size()
+	return null
+
+
+func _js_spread(o):
+	if o is Dictionary:
+		return o.keys()
+	if o is Array:
+		return o
+	return []
+
+
+func _js_flat(parts):
+	var made = []
+	for part in parts:
+		made.append_array(part)
+	return made
+
+
+func _js_new_array(n):
+	var made = []
+	made.resize(int(n))
+	return made
+
+
+func _js_fill(o, value, from = 0, to = null):
+	var end = o.size() if to == null else mini(int(to), o.size())
+	for index in range(maxi(int(from), 0), end):
+		o[index] = value
+	return o
 
 
 func _js_push(o, ...values):

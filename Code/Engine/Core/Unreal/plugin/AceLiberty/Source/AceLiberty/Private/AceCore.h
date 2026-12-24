@@ -255,7 +255,11 @@ public:
 	UFUNCTION() void OnHit(UPrimitiveComponent* HitComp, AActor* Other, UPrimitiveComponent* OtherComp, FVector NormalImpulse, const FHitResult& Hit);
 
 	/** The entity tree is gathered again at the start of a frame when this is set: by a new external package, or a document change that added or removed something. */
-	float PrevMx = 0, PrevMy = 0; bool PointerSeen = false;
+	double SmoothFps = 0;
+	bool FlatSky = false;   // the world's background is a colour: there is no atmosphere to light the scene, so the lights are given more
+	bool HasWorldText = false, TextLightDone = false;
+	TMap<FString, FString> Remote;   // a place on the web -> the file saved for it
+	float PrevMx = 0, PrevMy = 0; bool PointerSeen = false, CursorLocked = false;
 	bool bCollect = true;
 	void Collect();
 
@@ -277,7 +281,7 @@ private:
 void AceMakeOps(TArray<TSharedPtr<FAceOp>>& Out);
 // The mesh's appearance is the material's, so the two meet here
 void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E);
-class UMaterialInterface* AceTexturedBase(bool Unlit, bool Translucent);
+class UMaterialInterface* AceTexturedBase(bool Unlit, int Mode);
 class UTexture* AceVideoTexture(const FString& Path);
 class UTexture2D* AceMakeTexture(const FAcePix& P, bool Repeat, bool Nearest);
 

@@ -33,3 +33,5 @@ The exporter also fetches [glTFRuntime](https://github.com/rdeioris/glTFRuntime)
 It also uses [ffmpeg-static](https://www.npmjs.com/package/ffmpeg-static) (installed with `npm install` into this folder when it is needed) to write a WAV beside each MP3/OGG/FLAC and an MP4 beside each WebM in the exported game; the plugin reads the WAV (audio) and plays the MP4 through the engine's Media Framework (the WmfMedia plugin, Windows) onto the material that names the video. Pictures named by a material's `maps.base` are made into textures at run time (colour x picture, with `tiling`). Particles are drawn as instanced spheres; speech is reported as not supported.
 
 If you use the plugin without the exporter, put `include/quickjs.h` and `lib/Win64/qjs.lib` (static, Release, `/MD`) in that folder yourself.
+
+Places the document names on the web (a model, a picture, a sound) are fetched when the game is built, into `assets/remote`, and `assets/remote.json` maps each location to its file; the engine never goes to the network.

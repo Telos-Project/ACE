@@ -52,7 +52,7 @@ namespace Ace
 			if (c is string s)
 			{
 				Color k;
-				if (s.StartsWith("#") && ColorUtility.TryParseHtmlString(s, out k)) return k.linear;
+				if (s.StartsWith("#") && ColorUtility.TryParseHtmlString(s, out k)) return QualitySettings.activeColorSpace == ColorSpace.Linear ? k.linear : k;
 				return def;
 			}
 			var a = J.Vec(c, 3);
@@ -160,6 +160,9 @@ namespace Ace
 		{
 			I = this;
 			Base = Path.GetDirectoryName(gamePath);
+			// the places the document names on the web were fetched when the game was built
+			string remoteFile = Path.Combine(Base, "assets", "remote.json");
+			if (File.Exists(remoteFile)) foreach (var kv in (Dictionary<string, object>)Json.Parse(File.ReadAllText(remoteFile))) Remote[kv.Key] = Convert.ToString(kv.Value);
 			Root = (Dictionary<string, object>)Json.Parse(File.ReadAllText(gamePath));
 			if (!Root.ContainsKey("packages")) Root["packages"] = new Dictionary<string, object>();
 			var pk = J.O(Root["packages"]);
@@ -178,8 +181,12 @@ namespace Ace
 			Tick(Delta);
 		}
 
+		double smoothFps = 0;
+		public readonly Dictionary<string, string> Remote = new Dictionary<string, string>();   // a place on the web -> the file saved for it
 		public string Resolve(string location)
 		{
+			string saved;
+			if (Remote.TryGetValue(location, out saved)) return Resolve(saved);
 			if (location.StartsWith("http://") || location.StartsWith("https://") || Path.IsPathRooted(location)) return location;
 			return Path.Combine(Base, location).Replace('\\', '/');
 		}
@@ -277,6 +284,13 @@ namespace Ace
 			var disp = J.Ensure(J.Ensure(J.Ensure(uts, "display"), "properties"), "state");
 			int w = Screen.width > 0 ? Screen.width : 1280, h = Screen.height > 0 ? Screen.height : 720;
 			disp["size"] = J.Arr(w, h); disp["aspect"] = (double)w / h; disp["pixelRatio"] = 1.0; disp["gesture"] = true; disp["fullscreen"] = false;
+			disp["locked"] = Cursor.lockState == CursorLockMode.Locked; disp["focused"] = true; disp["ratio"] = 1.0;
+			if (dt > 1e-4) smoothFps = smoothFps <= 0 ? 1.0 / dt : smoothFps * 0.9 + (1.0 / dt) * 0.1;
+			disp["fps"] = Math.Round(smoothFps);
+			disp["xr"] = new Dictionary<string, object> { { "presenting", false } };
+			var dispData = J.Ensure(J.Ensure(J.Ensure(uts, "display"), "properties"), "data");
+			bool lockCursor = J.Str(dispData, "cursor", "default") == "locked";
+			try { Cursor.lockState = lockCursor ? CursorLockMode.Locked : CursorLockMode.None; Cursor.visible = !lockCursor; } catch (Exception) { }
 			var ctl = J.Ensure(J.Ensure(eng, "packages"), "controllers");
 			var cu = J.Ensure(ctl, "utilities");
 			WritePad(cu, "keyboard-0", "keyboard", Keys, KeysPressed, KeysReleased);

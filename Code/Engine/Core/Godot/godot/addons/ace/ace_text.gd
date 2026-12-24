@@ -238,7 +238,8 @@ func apply(runtime, instance: Dictionary, object: Dictionary) -> void:
 	label.modulate = base
 	label.position = Vector3(box_x + origin_x, box_y + origin_y, 0.0)
 
-	shadow.visible = data.get("shadow") != false
+	var drop = data.get("shadow")
+	shadow.visible = not (drop is bool and not drop) and not (drop is Dictionary and drop.get("cast", true) == false)
 	shadow.render_priority = label.render_priority - 1
 	shadow.modulate = Color(0, 0, 0, 0.85 * base.a)
 

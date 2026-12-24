@@ -111,7 +111,7 @@ func tick(runtime) -> void:
 				var entity = _entity(runtime, str(key))
 
 				if not entity.is_empty():
-					entities[str(key)] = entity
+					entities[str(key)] = entity.duplicate(true)
 
 			dumps.append({
 				"label": str(step.get("label", "")), "frame": runtime.frame, "elapsed": runtime.elapsed,

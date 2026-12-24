@@ -8,6 +8,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSingleNodeInstance.h"
+#include "AceAnim.h"
 
 #if ACE_GLTF
 #include "glTFRuntimeAsset.h"
@@ -46,8 +47,9 @@ bool AceLoadModel(UAceSubsystem& Rt, FAceRec& R, FAceInst& I, USceneComponent* H
 		USkeletalMeshComponent* S = NewObject<USkeletalMeshComponent>(Rt.Holder);
 		S->SetupAttachment(Host);
 		S->SetSkeletalMesh(Mesh);
+		S->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+		S->SetAnimInstanceClass(UAceAnimInstance::StaticClass());
 		S->RegisterComponent();
-		S->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 		Box = Mesh->GetBounds().GetBox();
 		// A rig made Z-up and stood up by a node above its root (Rocketbox's Bip01) comes in lying down, the node's turn being dropped: the long axis of
 		// a person is taken for the way up, and the model is turned to stand on it
@@ -138,32 +140,28 @@ public:
 			I.D[0] = R.Bool(TEXT("autoplay"), false) ? 1 : 0; I.D[2] = 0;
 		}
 		if (R.Data->HasField(TEXT("play"))) { R.Data->RemoveField(TEXT("play")); I.D[0] = 1; I.D[2] = 0; }
-		if (R.Data->HasField(TEXT("stop"))) { R.Data->RemoveField(TEXT("stop")); if (S->GetSingleNodeInstance()) S->Stop(); I.D[0] = 0; I.D[1] = 0; }
-		UAnimSingleNodeInstance* Node = S->GetSingleNodeInstance();
-		if (!Node || Want.IsEmpty()) { R.Set(TEXT("playing"), AceJ::B(false)); return; }
-		if (!I.D[2] || !Node->GetCurrentAsset())
+		if (R.Data->HasField(TEXT("stop"))) { R.Data->RemoveField(TEXT("stop")); if (UAceAnimInstance* Ai = Cast<UAceAnimInstance>(S->GetAnimInstance())) Ai->Halt(); I.D[0] = 0; I.D[1] = 0; }
+		UAceAnimInstance* In = Cast<UAceAnimInstance>(S->GetAnimInstance());
+		if (!In || Want.IsEmpty()) { R.Set(TEXT("playing"), AceJ::B(false)); return; }
+		if (!I.D[2])
 		{
 			UglTFRuntimeAsset* Asset = Cast<UglTFRuntimeAsset>(Mi->C.Get());
 			UAnimSequence* Seq = nullptr;
 			if (Asset) { FglTFRuntimeSkeletalAnimationConfig Ac; Ac.bRootMotion = true; /* keeps the rig's root turn (a Z-up biped under a Y-up root), as the other engines do */ Seq = Asset->LoadSkeletalAnimationByName(S->GetSkeletalMeshAsset(), Want, Ac); if (Seq) Rt.Keep.Add(Seq); }
 			if (!Seq) { R.Set(TEXT("playing"), AceJ::B(false)); return; }
-			S->SetAnimation(Seq);
 			I.D[2] = 1;
-			if (I.D[0]) { S->Play(Loop); I.D[1] = 1; }
-			else { S->Stop(); }
+			if (I.D[0]) { In->Play(Seq, Loop, Speed, R.Num(TEXT("blend"), 0)); I.D[1] = 1; }
+			else { In->Play(Seq, Loop, Speed, 0); In->Halt(); }
 		}
-		Node = S->GetSingleNodeInstance();
-		if (!Node) return;
-		UAnimSequenceBase* Cur = Cast<UAnimSequenceBase>(Node->GetCurrentAsset());
+		if (R.Data->HasField(TEXT("seek"))) { In->Seek(R.Num(TEXT("seek"), 0)); R.Data->RemoveField(TEXT("seek")); }
+		In->Configure(Loop, Speed);
+		if (I.D[0] && !I.D[1] && In->Current()) { In->Play(In->Current(), Loop, Speed, 0); I.D[1] = 1; }
+		UAnimSequence* Cur = In->Current();
 		double Len = Cur ? Cur->GetPlayLength() : 0;
-		if (R.Data->HasField(TEXT("seek"))) { Node->SetPosition((float)R.Num(TEXT("seek"), 0), false); R.Data->RemoveField(TEXT("seek")); }
-		Node->SetLooping(Loop);
-		Node->SetPlayRate((float)Speed);
-		if (I.D[0] && !I.D[1]) { S->Play(Loop); I.D[1] = 1; }
-		bool Playing = I.D[1] && Node->IsPlaying();
+		bool Playing = I.D[1] && In->Playing();
 		bool Finished = I.D[1] && !Playing && !Loop;
 		if (!Playing) I.D[1] = 0;
-		R.Set(TEXT("playing"), AceJ::B(Playing)); R.Set(TEXT("time"), AceJ::N(Node->GetCurrentTime())); R.Set(TEXT("duration"), AceJ::N(Len)); R.Set(TEXT("finished"), AceJ::B(Finished));
+		R.Set(TEXT("playing"), AceJ::B(Playing)); R.Set(TEXT("time"), AceJ::N(In->Time())); R.Set(TEXT("duration"), AceJ::N(Len)); R.Set(TEXT("finished"), AceJ::B(Finished));
 #endif
 	}
 };

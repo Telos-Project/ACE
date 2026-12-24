@@ -8,6 +8,7 @@ import path from "node:path";
 import { spawnSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureDeps, ensureGltf, ensureFfmpeg, gltfDir } from "./deps.mjs";
+import { fetchRemote } from "./remote.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const plugin = path.resolve(here, "..", "plugin", "AceLiberty");
 const args = process.argv.slice(2);
@@ -63,6 +64,7 @@ async function build() {
 	fs.mkdirSync(game, { recursive: true });
 	copy(path.join(gameDir, "game.json"), path.join(game, "game.json"));
 	if (fs.existsSync(path.join(gameDir, "assets"))) copy(path.join(gameDir, "assets"), path.join(game, "assets"));
+	await fetchRemote(game);
 	convertMedia(game);
 	const log = path.join(outDir, "build.log");
 	console.log("building with UnrealBuildTool ...");
@@ -91,6 +93,7 @@ async function run() {
 	const a = [proj, "-game", "-ace-game=" + path.join(outDir, "game", "game.json"), "-ace-storage=" + store, "-log", "-abslog=" + log, "-unattended", "-nosplash", "-NoVerifyGC",
 		...(windowed ? ["-windowed", "-resx=1280", "-resy=720"] : ["-nullrhi", "-nosound"])];
 	if (drive) a.push("-ace-drive=" + path.resolve(drive));
+	if (process.env.ACE_UE_ARGS) a.push(...process.env.ACE_UE_ARGS.split(" "));
 	const exe = path.join(engine, "Engine", "Binaries", "Win64", windowed ? "UnrealEditor.exe" : "UnrealEditor-Cmd.exe");
 	const p = spawn(exe, a, { stdio: "ignore" });
 	const t = setTimeout(() => { console.log("timed out; stopping the process I started"); p.kill(); }, seconds * 1000);

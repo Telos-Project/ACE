@@ -736,7 +736,7 @@ func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 
 	if data.get("region") is Array:
 		var region: Array = data["region"]
-		made.uv1_offset = Vector3(float(region[0]), float(region[1]), 0.0)
+		made.uv1_offset = Vector3(float(region[0]), 1.0 - float(region[1]) - float(region[3]), 0.0)
 		made.uv1_scale = Vector3(float(region[2]), float(region[3]), 1.0)
 
 	runtime.set_state(instance["record"], {"loaded": loaded})
@@ -1198,12 +1198,13 @@ func _heightmap(runtime, instance: Dictionary) -> Mesh:
 			var c = a + steps + 1
 			var d = c + 1
 
+			## Godot takes clockwise as the front, seen from above.
 			faces.append(a)
-			faces.append(b)
 			faces.append(c)
 			faces.append(b)
+			faces.append(b)
+			faces.append(c)
 			faces.append(d)
-			faces.append(c)
 
 	var arrays = []
 	arrays.resize(Mesh.ARRAY_MAX)
@@ -1211,10 +1212,11 @@ func _heightmap(runtime, instance: Dictionary) -> Mesh:
 	arrays[Mesh.ARRAY_TEX_UV] = coords
 	arrays[Mesh.ARRAY_INDEX] = faces
 
-	var made = ArrayMesh.new()
-	made.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var surface = SurfaceTool.new()
+	surface.create_from_arrays(arrays)
+	surface.generate_normals()
 
-	return made
+	return surface.commit()
 
 
 ## A mesh wears the material declared beside it. Without this every surface

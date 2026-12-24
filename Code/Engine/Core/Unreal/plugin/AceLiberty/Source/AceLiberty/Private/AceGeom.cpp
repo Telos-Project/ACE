@@ -192,6 +192,8 @@ FAceGeom FAceGeom::Heightmap(double Sx, double Sz, double Lo, double Hi, int Seg
 			G.Tri(a, b, c); G.Tri(b, e, c);
 		}
 	G.Smooth();
+	// the triangles above wind the other way from the rest, so the smoothed normals came out pointing down
+	for (FVector& Nn : G.N) Nn = -Nn;
 	return G;
 }
 

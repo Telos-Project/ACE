@@ -113,6 +113,7 @@ namespace Ace
 
 	public class WorldOp : Op
 	{
+		public static Color Background = new Color(0.55f, 0.65f, 0.8f);
 		public override string Type { get { return "world"; } }
 		public override int Order { get { return -100; } }
 		public override object Create(Rt rt, Rec r) { Apply(rt, r); return null; }
@@ -125,6 +126,10 @@ namespace Ace
 			rt.Step = step;
 			var amb = J.Vec3(r.Data, "ambient", null);
 			if (amb != null) { RenderSettings.ambientMode = AmbientMode.Flat; RenderSettings.ambientLight = new Color((float)amb[0], (float)amb[1], (float)amb[2]); }
+			// what is behind everything: a colour (the sky of a document that has one is drawn by the world's own sky)
+			var bg = J.Get(r.Data, "background");
+			if (bg is string || bg is List<object>) Background = Cv.C(bg, Background);
+			foreach (var cam in Camera.allCameras) if (cam.clearFlags == CameraClearFlags.SolidColor) cam.backgroundColor = Background;
 			var fog = J.Obj(r.Data, "fog");
 			RenderSettings.fog = fog != null;
 			if (fog != null)
@@ -221,7 +226,7 @@ namespace Ace
 			var mat = r.Ent.Comp("material");
 			string side = mat != null ? mat.Str("side", "front") : "front";
 			Geom g;
-			if (r.Source != null && !(r.Source is List<object> sl && sl.Count == 0) && r.Content == null)
+			if (r.Source != null && !(r.Source is List<object> sl && sl.Count == 0) && r.Content == null && shape != "heightmap")
 			{
 				g = Geom.Box(0.0001, 0.0001, 0.0001);
 				o.M = g.ToMesh(r.Key); o.F.sharedMesh = o.M;
@@ -263,6 +268,22 @@ namespace Ace
 								cols = (int)res[0]; rows = (int)res[1];
 								h = new double[hl.Count];
 								for (int k = 0; k < h.Length; k++) h[k] = (double)hl[k];
+							}
+							if (h == null)
+							{
+								// heights from a picture: the first row of the picture is the map's far edge in rows, as the standard has it (columns along +X, rows along -Z)
+								foreach (var s0 in r.Sources())
+								{
+									var img = Tex.File(rt, s0, true);
+									if (img == null) continue;
+									var px = img.GetPixels32(); int iw = img.width, ih = img.height;
+									cols = rows = Math.Max(2, seg) + 1;
+									h = new double[cols * rows];
+									for (int j = 0; j < rows; j++)
+										for (int i = 0; i < cols; i++)
+											h[j * cols + i] = px[(ih - 1 - j * (ih - 1) / (rows - 1)) * iw + i * (iw - 1) / (cols - 1)].r / 255.0;
+									break;
+								}
 							}
 							g = Geom.Heightmap(sx, size.Length > 2 ? sz : sy, el[0], el[1], seg, h, cols, rows);
 							break;
@@ -367,7 +388,7 @@ namespace Ace
 			}
 			if (fades && !J.Bool(md, "dither", false) && blend == "opaque" && opacity < 1) blend = "blend";
 			if (fades && blend == "opaque") blend = "blend";
-			var m = unlit ? Default("Sprites/Default") : Default("Standard");
+			var m = unlit ? Default("Ace/Unlit") : Default("Standard");
 			bool loaded = true;
 			bool video = false;
 			if (maps != null)
@@ -410,6 +431,8 @@ namespace Ace
 			}
 			else
 			{
+				if (blend == "blend") { m.SetFloat("_Src", (float)BlendMode.SrcAlpha); m.SetFloat("_Dst", (float)BlendMode.OneMinusSrcAlpha); m.SetFloat("_ZW", 0); m.renderQueue = 3000; }
+				else if (blend == "mask") { m.EnableKeyword("ACE_CUTOUT"); m.SetFloat("_Cutoff", (float)cutoff); m.renderQueue = 2450; }
 				if (emis.maxColorComponent > 0) m.color = new Color(col.r * 0 + Mathf.Max(col.r, emis.r), Mathf.Max(col.g, emis.g), Mathf.Max(col.b, emis.b), col.a);
 			}
 			if (mo.Mat != null) UnityEngine.Object.Destroy(mo.Mat);
@@ -538,7 +561,7 @@ namespace Ace
 			c.rect = v != null ? new Rect((float)v[0], (float)v[1], (float)v[2], (float)v[3]) : new Rect(0, 0, 1, 1);
 			c.depth = (float)r.Num("order", 0);
 			c.clearFlags = r.Num("order", 0) > 0 ? CameraClearFlags.Depth : CameraClearFlags.SolidColor;
-			c.backgroundColor = new Color(0.55f, 0.65f, 0.8f);
+			c.backgroundColor = WorldOp.Background;
 		}
 		public override void Update(Rt rt, Rec r, Inst i)
 		{
