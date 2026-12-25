@@ -6,7 +6,7 @@ void FAceGeom::Out(TArray<FVector>& Vs, TArray<int32>& Ts, TArray<FVector>& Ns, 
 	Vs.SetNum(V.Num()); Ns.SetNum(V.Num()); Us = U;
 	for (int i = 0; i < V.Num(); i++) { Vs[i] = AceCv::P(V[i]); Ns[i] = AceCv::D(N[i]); }
 	Ts.SetNum(T.Num());
-	for (int i = 0; i + 2 < T.Num(); i += 3) { Ts[i] = T[i]; Ts[i + 1] = T[i + 2]; Ts[i + 2] = T[i + 1]; }
+	for (int i = 0; i + 2 < T.Num(); i += 3) { Ts[i] = T[i]; Ts[i + 1] = T[i + 1]; Ts[i + 2] = T[i + 2]; }
 }
 
 FBox FAceGeom::Bounds() const { FBox B(ForceInit); for (const FVector& P : V) B += P; return B; }
@@ -74,7 +74,7 @@ FAceGeom FAceGeom::Sphere(double Dx, double Dy, double Dz, int Seg)
 		for (int s = 0; s < around; s++)
 		{
 			int a = r * (around + 1) + s, b = a + around + 1;
-			G.Tri(a, b, a + 1); G.Tri(a + 1, b, b + 1);
+			G.Tri(a, a + 1, b); G.Tri(a + 1, b + 1, b);
 		}
 	return G;
 }
@@ -155,7 +155,7 @@ FAceGeom FAceGeom::Revolve(const TArray<FVector2D>& Pts, int Seg, double RimSeed
 	{
 		const FVector2D& a = Pts[FMath::Max(0, i - 1)]; const FVector2D& b = Pts[FMath::Min(Pts.Num() - 1, i + 1)];
 		double tx = b.X - a.X, ty = b.Y - a.Y, l = FMath::Sqrt(tx * tx + ty * ty); if (l < 1e-9) l = 1;
-		double nr = ty / l, ny = -tx / l;
+		double nr = -ty / l, ny = tx / l;
 		for (int s = 0; s <= around; s++)
 		{
 			double ang = 2 * PI * s / around;
@@ -192,8 +192,6 @@ FAceGeom FAceGeom::Heightmap(double Sx, double Sz, double Lo, double Hi, int Seg
 			G.Tri(a, b, c); G.Tri(b, e, c);
 		}
 	G.Smooth();
-	// the triangles above wind the other way from the rest, so the smoothed normals came out pointing down
-	for (FVector& Nn : G.N) Nn = -Nn;
 	return G;
 }
 

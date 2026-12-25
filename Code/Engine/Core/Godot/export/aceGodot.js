@@ -223,6 +223,42 @@ const gather = async (document, into, options, log) => {
 			continue;
 		}
 
+		/* A Babylon .env or a Radiance .hdr is made into the six faces of a cube, named as a cube's are, in PNG: `<location>_px.png` and the rest. */
+		if(/\.(env|hdr)$/i.test(source.split("?")[0])) {
+
+			let name = localName(source, taken).replace(/\.(env|hdr)$/i, "");
+			let raw = path.join(into, name + ".raw");
+
+			log("  fetching " + source);
+
+			let outcome = await fetchOne(source, raw, options.timeout);
+
+			if(!outcome.ok) {
+				report.push({ source, ok: false, why: outcome.why });
+				continue;
+			}
+
+			try {
+				let { cubeFacesOf } = await import(require("url").pathToFileURL(path.join(__dirname, "envFaces.mjs")).href);
+				let faces = cubeFacesOf(fs.readFileSync(raw));
+
+				for(const face of Object.keys(faces)) {
+					fs.writeFileSync(path.join(into, name + "_" + face + ".png"), faces[face]);
+					manifest[source + "_" + face + ".png"] = "res://assets/" + name + "_" + face + ".png";
+				}
+
+				manifest[source] = "res://assets/" + name + "_px.png";
+				report.push({ source, ok: true, bytes: outcome.bytes, name });
+
+			} catch(error) {
+				report.push({ source, ok: false, why: error.message });
+			}
+
+			try { fs.unlinkSync(raw); } catch(error) { }
+
+			continue;
+		}
+
 		/* A stem with no extension is a cubemap prefix. */
 		let wanted = looksLikeFile(source)
 			? [source]

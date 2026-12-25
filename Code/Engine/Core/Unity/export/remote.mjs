@@ -1,10 +1,12 @@
 // The places a document names on the web, fetched into the exported game, so that the engine reads files and never the network.
 // Beside the game's own assets a `remote.json` is written, from each location to the file it was saved as. A location with no
 // extension is the stem of a cube picture: its six faces (_px _py _pz _nx _ny _nz .jpg) are fetched and the stem maps to the stem of the saved six.
+// A Babylon `.env` or a Radiance `.hdr` is made into the six faces of a cube (`<name>_px.png` ...), and its location maps to the stem of those, like a cube's.
 // (Unity's exporter carries a copy of this file: the two adapters are separate packages.)
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { cubeFacesOf, isCubeFile } from "./envFaces.mjs";
 
 const FACES = ["_px.jpg", "_py.jpg", "_pz.jpg", "_nx.jpg", "_ny.jpg", "_nz.jpg"];
 const hasExt = u => /\.[A-Za-z0-9]{1,5}$/.test(u.split("?")[0].split("#")[0]);
@@ -47,7 +49,16 @@ export async function fetchRemote(gameDir) {
 		used.add(name);
 		fs.mkdirSync(dir, { recursive: true });
 		try {
-			if (hasExt(url)) {
+			if (isCubeFile(clean)) {
+				const stem = name.replace(/\.(env|hdr)$/i, "");
+				if (!fs.existsSync(path.join(dir, stem + "_px.png"))) {
+					console.log("  fetching " + url);
+					const raw = path.join(dir, name); await get(url, raw);
+					const faces = cubeFacesOf(fs.readFileSync(raw)); fs.unlinkSync(raw);
+					for (const f in faces) fs.writeFileSync(path.join(dir, stem + "_" + f + ".png"), faces[f]);
+				}
+				map[url] = "assets/remote/" + stem;
+			} else if (hasExt(url)) {
 				const to = path.join(dir, name);
 				if (!fs.existsSync(to)) { console.log("  fetching " + url); await get(url, to); }
 				map[url] = "assets/remote/" + name;

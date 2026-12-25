@@ -3088,7 +3088,28 @@
 
 					let source = sources[index];
 
-					let texture = data.cube === true ?
+					/* A Radiance .hdr is a panorama Babylon makes into a cube of faces 512 wide, and keeps in high dynamic range. */
+					let panorama = data.cube === true &&
+						/\.hdr$/i.test(String(source).split("?")[0]);
+
+					let texture = panorama ?
+						new BABYLON.HDRCubeTexture(
+							source,
+							scene,
+							512,
+							data.mipmaps === false,
+							true,
+							false,
+							false,
+							() => {
+
+								ace.setState(context, instance.record, {
+									loaded: true
+								});
+							},
+							() => attempt(index + 1)
+						) :
+						data.cube === true ?
 						new BABYLON.CubeTexture(
 							source,
 							scene,

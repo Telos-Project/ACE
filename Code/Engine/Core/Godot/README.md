@@ -32,3 +32,7 @@ Fetched automatically with `npm install` the first time the exporter runs (needs
 | [ffmpeg-static](https://github.com/eugeneware/ffmpeg-static) | Converting video to Theora, which Godot plays (an `ffmpeg` on your path also works) | GPL-3.0-or-later |
 
 The exported project has no dependencies beyond Godot itself.
+
+## Skies and environment pictures
+A cube texture (`cube: true`) may name six faces (`_px _py _pz _nx _ny _nz`), a Radiance `.hdr` panorama, or a Babylon `.env`. The exporter makes the last two into six PNG faces (`export/envFaces.mjs`; the faces are 8-bit, the range beyond the screen's rolled off), so Godot reads pictures only. The sky is a cube shader over the six faces.
+The background is pure black (`#000000`) when the document gives none.

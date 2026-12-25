@@ -75,6 +75,15 @@ func mesh_solid(runtime, instance: Dictionary, node: Node) -> void:
 	_trimesh(node, SOLID)
 
 
+## Takes back the surfaces mesh_solid made.
+func release(node: Node) -> void:
+	for child in node.get_children():
+		if child is StaticBody3D:
+			child.queue_free()
+		else:
+			release(child)
+
+
 func _trimesh(node: Node, layer: int = SOLID) -> void:
 	if node is MeshInstance3D and node.mesh != null:
 		node.create_trimesh_collision()

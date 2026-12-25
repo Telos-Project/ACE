@@ -70,19 +70,28 @@ namespace Ace
 			Texture made = null;
 			if (r.Bool("cube", false))
 			{
-				var faces = J.StrList(J.Get(r.Data, "faces"));
-				var src = r.Sources();
+				var named = J.StrList(J.Get(r.Data, "faces"));
 				Cubemap cm = null;
-				if (src.Count > 0 && faces.Count == 6)
+				// the first location whose six faces are all there; faces not named are the common ones (JPEG, or PNG for an .env or .hdr, which the exporter made into six)
+				foreach (var loc in r.Sources())
 				{
+					string kind = (loc.Split('?')[0].ToLowerInvariant().EndsWith(".env") || loc.Split('?')[0].ToLowerInvariant().EndsWith(".hdr")) ? "png" : "jpg";
+					var faces = named.Count == 6 ? named : new List<string> { "_px." + kind, "_py." + kind, "_pz." + kind, "_nx." + kind, "_ny." + kind, "_nz." + kind };
+					string stem = rt.Resolve(loc);
+					var pics = new Texture2D[6];
+					for (int f = 0; f < 6; f++) pics[f] = Tex.File(rt, stem + faces[f], false);
+					if (System.Array.IndexOf(pics, null) >= 0) continue;
+					cm = new Cubemap(pics[0].width, TextureFormat.RGBA32, true);
 					for (int f = 0; f < 6; f++)
 					{
-						var t = Tex.File(rt, src[0] + faces[f], false);
-						if (t == null) continue;
-						if (cm == null) cm = new Cubemap(t.width, TextureFormat.RGBA32, true);
-						cm.SetPixels(t.GetPixels(), (CubemapFace)new[] { 0, 2, 4, 1, 3, 5 }[f]);
+						// (a cube's faces are read from the bottom row up, the way a picture is not)
+						var px = pics[f].GetPixels(); int n = pics[f].width, h = pics[f].height; var up = new Color[px.Length];
+						for (int y = 0; y < h; y++) System.Array.Copy(px, y * n, up, (h - 1 - y) * n, n);
+						cm.SetPixels(up, (CubemapFace)new[] { 0, 2, 4, 1, 3, 5 }[f]);
 					}
-					if (cm != null) cm.Apply();
+					cm.Apply();
+					r.Set("source", loc);
+					break;
 				}
 				made = cm;
 			}
@@ -113,7 +122,9 @@ namespace Ace
 
 	public class WorldOp : Op
 	{
-		public static Color Background = new Color(0.55f, 0.65f, 0.8f);
+		public static Color Background = Color.black;   // what is behind everything, unless the document says: pure black (#000000)
+		public static Material Sky;                       // the cube a world's background names, once it is made
+		static string skyName;
 		public override string Type { get { return "world"; } }
 		public override int Order { get { return -100; } }
 		public override object Create(Rt rt, Rec r) { Apply(rt, r); return null; }
@@ -144,10 +155,32 @@ namespace Ace
 			foreach (var n in need) if (!caps.Contains(n)) rt.Errors.Add("unmet capability " + n);
 			r.Set("ready", rt.Frame >= 2);
 		}
-		public override void Update(Rt rt, Rec r, Inst i) { if (rt.Frame >= 3) r.Set("ready", true); }
+		public override void Update(Rt rt, Rec r, Inst i) { if (rt.Frame >= 3) r.Set("ready", true); BindSky(r); }
+
+		/// <summary>A background that names a texture is a sky; the textures are made after the world is, so it is bound when its cube is there.</summary>
+		static void BindSky(Rec r)
+		{
+			var bg = J.Obj(r.Data, "background");
+			string name = bg == null ? null : J.Str(bg, "texture", "");
+			if (name == skyName && (name == null || Sky != null)) return;
+			skyName = name;
+			Sky = null;
+			Texture t;
+			if (!string.IsNullOrEmpty(name) && Tex.Made.TryGetValue(name, out t) && t is Cubemap)
+			{
+				var sh = Shader.Find("Skybox/Cubemap");
+				if (sh != null) { Sky = new Material(sh); Sky.SetTexture("_Tex", t); }
+			}
+			else if (!string.IsNullOrEmpty(name)) skyName = null;   // not made yet: looked for again
+			RenderSettings.skybox = Sky;
+			foreach (var cam in Camera.allCameras) if (cam.clearFlags == CameraClearFlags.SolidColor || cam.clearFlags == CameraClearFlags.Skybox) cam.clearFlags = Sky != null ? CameraClearFlags.Skybox : CameraClearFlags.SolidColor;
+		}
 	}
 
 	// ============================================================ the mesh, and the material it wears
+
+	/// <summary>Marks the trigger a tagged mesh is given so that queries can find it; a collider component takes its place.</summary>
+	public class AceProxy : MonoBehaviour { }
 
 	public class MeshObj
 	{
@@ -178,7 +211,21 @@ namespace Ace
 			o.R = go.AddComponent<MeshRenderer>();
 			Build(rt, r, o);
 			Visuals.Apply(rt, r.Ent, o);
+			Proxy(rt, r, o);
 			return o;
+		}
+
+		static readonly HashSet<string> Convex = new HashSet<string> { "box", "sphere", "cylinder", "capsule", "cone" };
+
+		/// <summary>A drawn thing answers a query without being a collider (2.3.14): a fixed mesh that carries a tag, and no collider of its own, gets a trigger the queries can see and a body passes through.</summary>
+		static void Proxy(Rt rt, Rec r, MeshObj o)
+		{
+			if (o.M == null || o.Shape == null || !Convex.Contains(o.Shape) || r.Ent.Tags.Count == 0 || r.Ent.Comp("collider") != null) return;
+			var eg = rt.GoOf(r.Ent);
+			var c = eg.GetComponent<MeshCollider>();
+			if (c == null) { if (eg.GetComponent<Collider>() != null) return; c = eg.AddComponent<MeshCollider>(); eg.AddComponent<AceProxy>(); }
+			else if (eg.GetComponent<AceProxy>() == null) return;
+			c.sharedMesh = null; c.convex = true; c.isTrigger = true; c.sharedMesh = o.M;
 		}
 
 		static string GeomKey(Rec r)
@@ -192,7 +239,7 @@ namespace Ace
 		public override void Change(Rt rt, Rec r, Inst i)
 		{
 			var o = (MeshObj)i.Obj;
-			if (GeomKey(r) != o.GeomSig || !ReferenceEquals(i.ContentRef, r.Content)) Build(rt, r, o);
+			if (GeomKey(r) != o.GeomSig || !ReferenceEquals(i.ContentRef, r.Content)) { Build(rt, r, o); Proxy(rt, r, o); }
 			Visuals.Apply(rt, r.Ent);
 		}
 
@@ -560,7 +607,7 @@ namespace Ace
 			var v = J.Vec(J.Get(r.Data, "viewport"), 4);
 			c.rect = v != null ? new Rect((float)v[0], (float)v[1], (float)v[2], (float)v[3]) : new Rect(0, 0, 1, 1);
 			c.depth = (float)r.Num("order", 0);
-			c.clearFlags = r.Num("order", 0) > 0 ? CameraClearFlags.Depth : CameraClearFlags.SolidColor;
+			c.clearFlags = r.Num("order", 0) > 0 ? CameraClearFlags.Depth : WorldOp.Sky != null ? CameraClearFlags.Skybox : CameraClearFlags.SolidColor;
 			c.backgroundColor = WorldOp.Background;
 		}
 		public override void Update(Rt rt, Rec r, Inst i)

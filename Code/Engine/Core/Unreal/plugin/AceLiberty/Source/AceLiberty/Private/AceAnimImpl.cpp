@@ -23,6 +23,20 @@ void FAceAnimProxy::Update(float Dt)
 	}
 }
 
+// A clip made for a rig whose root is also its hips: with root motion on, the engine puts the root back to its reference pose, and with it goes the
+// root's own turn (the hips here lean a few degrees, which the spine undoes), so the body leans the other way. The turn is the clip's own, in the
+// same frame as the reference pose, and is put back; the root's travel is still left out.
+static void KeepRootTurn(UAnimSequence* Seq, const FAnimExtractContext& Ctx, FPoseContext& Posed, const FQuat& Turn)
+{
+	if (!Seq || !Seq->bEnableRootMotion || Posed.Pose.GetNumBones() < 1) return;
+	FPoseContext Raw(Posed);
+	Raw.ResetToRefPose();
+	Seq->bEnableRootMotion = false;
+	{ FAnimationPoseData D(Raw); Seq->GetAnimationPose(D, Ctx); }
+	Seq->bEnableRootMotion = true;
+	Posed.Pose[FCompactPoseBoneIndex(0)].SetRotation(Turn * Raw.Pose[FCompactPoseBoneIndex(0)].GetRotation());
+}
+
 bool FAceAnimProxy::Evaluate(FPoseContext& Output)
 {
 	UAnimSequence* A = Now.Get();
@@ -34,14 +48,17 @@ bool FAceAnimProxy::Evaluate(FPoseContext& Output)
 	{
 		FAnimationPoseData D(Output);
 		A->GetAnimationPose(D, Ca);
+		KeepRootTurn(A, Ca, Output, RootTurn);
 		return true;
 	}
 	FPoseContext Fresh(Output), Old(Output);
 	Fresh.ResetToRefPose(); Old.ResetToRefPose();
 	FAnimationPoseData Da(Fresh), Db(Old), Out(Output);
 	A->GetAnimationPose(Da, Ca);
+	KeepRootTurn(A, Ca, Fresh, RootTurn);
 	FAnimExtractContext Cb(static_cast<double>(TimeBefore), true, FDeltaTimeRecord(), true);
 	B->GetAnimationPose(Db, Cb);
+	KeepRootTurn(B, Cb, Old, RootTurn);
 	float W = FMath::Clamp(1.f - FadeLeft / Fade, 0.f, 1.f);   // how far into the new clip
 	W = W * W * (3.f - 2.f * W);
 	FAnimationRuntime::BlendTwoPosesTogether(Db, Da, 1.f - W, Out);

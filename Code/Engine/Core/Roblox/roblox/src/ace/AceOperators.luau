@@ -232,6 +232,8 @@ function AceOperators.world(runtime: Runtime, instance: any): { [string]: any }
 
 		instance.object = instance.object or {}
 		(instance.object :: any).skyPending = background.texture
+
+		AceOperators.sky(runtime, background.texture)
 	end
 
 	local capabilities = { "audio" }
@@ -269,6 +271,79 @@ function AceOperators.world(runtime: Runtime, instance: any): { [string]: any }
 	runtime:setState(instance.record, { ready = true, capabilities = capabilities })
 
 	return { lighting = lighting }
+end
+
+-- The sky a world's background names: a Sky of the six faces of the cube texture. Roblox takes the pictures of a sky by asset id, so the faces are those the
+-- exporter wrote and Tarmac uploaded (a Babylon .env or a Radiance .hdr is made into six PNG by the exporter; a stem is six JPEG). The first source whose six
+-- faces are all known is the sky. Roblox names the faces by the way they look from inside: front is the way a view looks at first, which is _pz.
+function AceOperators.sky(runtime: Runtime, reference: any)
+
+	local want = string.split(tostring(reference), ".")
+	local element = nil
+
+	for _, record in ipairs(runtime.resolved.components) do
+
+		if record.type == "texture" and #record.path == #want then
+
+			local same = true
+
+			for index, step in ipairs(record.path) do
+				if step ~= want[index] then same = false end
+			end
+
+			if same then element = record end
+		end
+	end
+
+	if element == nil or element.data.cube ~= true then
+
+		runtime:report("world", "background", "the background names a texture that is not a cube")
+
+		return
+	end
+
+	local named = element.data.faces
+	local mapping = { { "SkyboxRt", 1 }, { "SkyboxUp", 2 }, { "SkyboxFt", 3 }, { "SkyboxLf", 4 }, { "SkyboxDn", 5 }, { "SkyboxBk", 6 } }
+
+	for _, source in ipairs(runtime:sourcesOf(element.element)) do
+
+		local lowered = string.lower(string.split(string.split(source, "?")[1], "#")[1])
+		local kind = if string.match(lowered, "%.env$") or string.match(lowered, "%.hdr$") then "png" else "jpg"
+
+		local faces = if type(named) == "table" and #named == 6 then named
+			else { "_px." .. kind, "_py." .. kind, "_pz." .. kind, "_nx." .. kind, "_ny." .. kind, "_nz." .. kind }
+
+		local ids = {}
+
+		for index, face in ipairs(faces) do
+
+			local id = runtime.manifest[source .. face]
+
+			if id == nil or string.sub(tostring(id), 1, 7) == "PENDING" then break end
+
+			ids[index] = tostring(id)
+		end
+
+		if #ids == 6 then
+
+			local lighting = game:GetService("Lighting")
+			local sky = lighting:FindFirstChildOfClass("Sky") or Instance.new("Sky")
+
+			sky.Name = "AceSky"
+
+			for _, entry in ipairs(mapping) do
+				(sky :: any)[entry[1]] = ids[entry[2]]
+			end
+
+			sky.Parent = lighting
+
+			runtime:setState(element, { loaded = true, source = source })
+
+			return
+		end
+	end
+
+	runtime:report("world", "background", "no sky: the six faces of the cube are not in the manifest (export with --assets manifest and upload them with Tarmac)")
 end
 
 function AceOperators.camera(runtime: Runtime, instance: any): { [string]: any }

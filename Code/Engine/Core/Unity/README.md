@@ -35,3 +35,7 @@ The exporter also adds [glTFast](https://github.com/atteneder/glTFast) 6.0.0 (`c
 If you use the package without the exporter, place `Jint.dll` and `Acornima.dll` (netstandard2.0 builds) in that folder yourself.
 
 Places the document names on the web (a model, a picture, a sound) are fetched when the game is built, into `assets/remote`, and `assets/remote.json` maps each location to its file; the player never goes to the network.
+
+## Skies and environment pictures
+A cube texture (`cube: true`) may name six faces (`_px _py _pz _nx _ny _nz`), a Radiance `.hdr` panorama, or a Babylon `.env`. The exporter makes the last two into six PNG faces (`export/envFaces.mjs`; the faces are 8-bit, the range beyond the screen's rolled off), so Unity reads pictures only. The sky is the built-in `Skybox/Cubemap` material (kept in every build).
+The background is pure black (`#000000`) when the document gives none.

@@ -194,7 +194,7 @@ func _world(runtime, instance: Dictionary) -> Dictionary:
 		## A sky is bound later: the world is built before anything else, and
 		## the texture it names does not exist yet.
 		env.background_mode = Environment.BG_COLOR
-		env.background_color = colour(data.get("ambient"), Color(0, 0, 0, 1))
+		env.background_color = Color(0, 0, 0, 1)
 
 	elif background == null:
 		env.background_mode = Environment.BG_COLOR
@@ -525,8 +525,8 @@ func _texture(runtime, instance: Dictionary) -> Dictionary:
 	var sources = runtime.sources_of(element)
 
 	## A cube: the location is the front of six file names, which `faces` finish.
-	if data.get("cube") == true and data.get("faces") is Array:
-		var cube = _cube(runtime, sources, data["faces"])
+	if data.get("cube") == true:
+		var cube = _cube(runtime, sources, data.get("faces") if data.get("faces") is Array else [])
 
 		runtime.set_state(instance["record"], {"loaded": cube != null}
 			if cube != null else {"loaded": false, "error": "all sources failed"})
@@ -553,9 +553,16 @@ func _texture(runtime, instance: Dictionary) -> Dictionary:
 
 ## Six pictures made one. A document gives its faces as +X, +Y, +Z, -X, -Y, -Z
 ## and Godot wants +X, -X, +Y, -Y, +Z, -Z.
-func _cube(runtime, sources: Array, faces: Array) -> Cubemap:
+func _cube(runtime, sources: Array, named: Array) -> Cubemap:
 	for source in sources:
 		var pictures = []
+
+		## Faces not named are the common ones (_px _py _pz _nx _ny _nz), in JPEG, or in PNG for an .env or .hdr, which the exporter made into six.
+		var faces = named
+
+		if faces.is_empty():
+			var kind = "png" if str(source).split("?")[0].to_lower().ends_with(".env") or str(source).split("?")[0].to_lower().ends_with(".hdr") else "jpg"
+			faces = ["_px." + kind, "_py." + kind, "_pz." + kind, "_nx." + kind, "_ny." + kind, "_nz." + kind]
 
 		for face in faces:
 			var image = runtime.load_image(source + str(face))
@@ -1318,7 +1325,15 @@ func _collider(runtime, instance: Dictionary) -> Dictionary:
 	holder.shape = made
 	holder.position = vector(data.get("offset"))
 
-	runtime.body_for(instance["entityKey"]).add_child(holder)
+	var carrier = runtime.body_for(instance["entityKey"])
+	carrier.add_child(holder)
+
+	## How it grips and how it springs back (2.3.8): without it every body holds on to whatever it touches.
+	if carrier is RigidBody3D or carrier is StaticBody3D:
+		var surface = PhysicsMaterial.new()
+		surface.friction = float(data.get("friction", 0.5))
+		surface.bounce = float(data.get("restitution", 0.0))
+		carrier.physics_material_override = surface
 
 	runtime.set_state(instance["record"], {"contacts": []})
 
@@ -1330,6 +1345,13 @@ func _body(runtime, instance: Dictionary) -> Dictionary:
 	var body = runtime.body_for(instance["entityKey"], data)
 
 	if body is RigidBody3D:
+		## Solid through its own collider. A surface of the mesh moving with it (made when the mesh came, before the body was known) would be a second solid in the same
+		## place, one that the body collides with and cannot get away from.
+		var drawn = runtime.sibling(instance["entityKey"], "mesh")
+
+		if drawn != null and drawn["object"].get("node") != null:
+			runtime.solids.release(drawn["object"]["node"])
+
 		body.mass = float(data.get("mass", 1.0))
 		body.can_sleep = truth(data.get("sleep"), true)
 

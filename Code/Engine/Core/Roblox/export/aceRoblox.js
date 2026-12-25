@@ -320,6 +320,59 @@ const gather = async (sources, into, timeout, log) => {
 			continue;
 		}
 
+		/* A cube is six pictures. A Babylon .env or a Radiance .hdr is made into six PNG, `<name>_px.png` and the rest; a location with no extension is the front of
+		   six JPEG. Each face is an asset of its own, named in the manifest as the source with the face's suffix, which is how the sky looks them up. */
+		let bare = source.split("?")[0].split("#")[0];
+
+		if(/\.(env|hdr)$/i.test(bare)) {
+
+			let stem = localName(source, taken).replace(/\.(env|hdr)$/i, "");
+			let raw = path.join(into, stem + ".raw");
+
+			log("  fetching " + source);
+
+			let outcome = await fetchOne(source, raw, timeout);
+
+			if(!outcome.ok) { report.push({ source, ok: false, why: outcome.why }); continue; }
+
+			try {
+				let { cubeFacesOf } = await import(require("url").pathToFileURL(path.join(__dirname, "envFaces.mjs")).href);
+				let faces = cubeFacesOf(fs.readFileSync(raw));
+
+				for(const face of Object.keys(faces)) {
+					fs.writeFileSync(path.join(into, stem + "_" + face + ".png"), faces[face]);
+					report.push({ source: source + "_" + face + ".png", ok: true, name: stem + "_" + face + ".png", bytes: faces[face].length });
+				}
+
+			} catch(error) {
+				report.push({ source, ok: false, why: error.message });
+			}
+
+			try { fs.unlinkSync(raw); } catch(error) { }
+
+			continue;
+		}
+
+		if(!/\.[A-Za-z0-9]{1,5}$/.test(bare)) {
+
+			for(const face of ["_px", "_py", "_pz", "_nx", "_ny", "_nz"]) {
+
+				let name = localName(source + face + ".jpg", taken);
+
+				log("  fetching " + source + face + ".jpg");
+
+				let outcome = await fetchOne(source + face + ".jpg", path.join(into, name), timeout);
+
+				if(outcome.ok) report.push({ source: source + face + ".jpg", ok: true, name, bytes: outcome.bytes });
+				else {
+					report.push({ source: source + face + ".jpg", ok: false, why: outcome.why });
+					try { fs.unlinkSync(path.join(into, name)); } catch(error) { }
+				}
+			}
+
+			continue;
+		}
+
 		let name = localName(source, taken);
 		let target = path.join(into, name);
 

@@ -51,3 +51,7 @@ Roblox does not allow code to be compiled from text at runtime, so the exporter 
 | [acorn](https://github.com/acornjs/acorn) | Reading the document's JavaScript scripts (exporter only) | MIT | `npm install` |
 
 Rojo and Tarmac are separate tools you install yourself; the exported project has no other dependencies.
+
+## Skies and environment pictures
+A cube texture (`cube: true`) may name six faces (`_px _py _pz _nx _ny _nz`), a Radiance `.hdr` panorama, or a Babylon `.env`. The exporter makes the last two into six PNG faces (`export/envFaces.mjs`; the faces are 8-bit, the range beyond the screen's rolled off), so Roblox reads pictures only. A world's background that names a cube becomes a `Sky`; Roblox takes its six faces by asset id, so each face is a file for Tarmac to upload, named in the manifest as the source with the face's suffix (`<source>_px.png`). Not yet tried in Studio.
+Roblox has no clear colour to set, so a world with no sky shows the engine default there.

@@ -124,6 +124,7 @@ public:
 		P->OnComponentHit.AddDynamic(&Rt, &UAceSubsystem::OnHit);
 		UPhysicalMaterial* Pm2 = NewObject<UPhysicalMaterial>(P);
 		Pm2->Friction = (float)R.Num(TEXT("friction"), 0.5); Pm2->Restitution = (float)R.Num(TEXT("restitution"), 0);
+		Pm2->bOverrideFrictionCombineMode = true; Pm2->FrictionCombineMode = EFrictionCombineMode::Min;
 		P->SetPhysMaterialOverride(Pm2);
 		I.A = P;
 		Rt.Prims.Add(E->Key, P);
@@ -170,6 +171,28 @@ public:
 class FBodyOp : public FAceOp
 {
 public:
+	// freeze: which axes of position and of rotation the solver may not change (the standard's x, y, z are Unreal's Y, Z, X)
+	static void Freeze(FAceRec& R, UPrimitiveComponent* P)
+	{
+		FBodyInstance* Bi = P ? P->GetBodyInstance() : nullptr;
+		FObj Fr = AceJ::Obj(R.Data, TEXT("freeze"));
+		if (!Bi) return;
+		bool Pos[3] = { false, false, false }, Rot[3] = { false, false, false };
+		if (Fr.IsValid())
+			for (int Which = 0; Which < 2; Which++)
+			{
+				FVal A = AceJ::Get(Fr, Which == 0 ? TEXT("position") : TEXT("rotation"));
+				if (A.IsValid() && A->Type == EJson::Array)
+					for (int K = 0; K < 3 && K < A->AsArray().Num(); K++)
+					{
+						bool On = A->AsArray()[K]->Type == EJson::Boolean && A->AsArray()[K]->AsBool();
+						(Which == 0 ? Pos : Rot)[K] = On;
+					}
+			}
+		Bi->bLockXTranslation = Pos[2]; Bi->bLockYTranslation = Pos[0]; Bi->bLockZTranslation = Pos[1];
+		Bi->bLockXRotation = Rot[2]; Bi->bLockYRotation = Rot[0]; Bi->bLockZRotation = Rot[1];
+		Bi->SetDOFLock(Pos[0] || Pos[1] || Pos[2] || Rot[0] || Rot[1] || Rot[2] ? EDOFMode::SixDOF : EDOFMode::Default);
+	}
 	virtual FString Type() const override { return TEXT("body"); }
 	virtual int Order() const override { return 31; }
 	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
@@ -186,6 +209,7 @@ public:
 			P->SetMassOverrideInKg(NAME_None, (float)FMath::Max(0.0001, R.Num(TEXT("mass"), 1)), true);
 			P->SetLinearDamping((float)R.Num(TEXT("damping"), 0));
 			P->SetAngularDamping((float)R.Num(TEXT("angularDamping"), 0.05));
+			Freeze(R, P);
 			if (!R.Bool(TEXT("sleep"), true) && P->GetBodyInstance()) P->GetBodyInstance()->bGenerateWakeEvents = false, P->GetBodyInstance()->SleepFamily = ESleepFamily::Custom, P->GetBodyInstance()->CustomSleepThresholdMultiplier = 0.f;
 		}
 	}
@@ -198,6 +222,7 @@ public:
 			P->SetMassOverrideInKg(NAME_None, (float)FMath::Max(0.0001, R.Num(TEXT("mass"), 1)), true);
 			P->SetLinearDamping((float)R.Num(TEXT("damping"), 0));
 			P->SetAngularDamping((float)R.Num(TEXT("angularDamping"), 0.05));
+			Freeze(R, P);
 		}
 	}
 	virtual void Destroy(UAceSubsystem& Rt, FAceInst& I) override { if (I.Rec) Rt.Dynamic.Remove(I.Rec->Ent->Key); }
@@ -222,8 +247,15 @@ public:
 			R.Data->RemoveField(TEXT("teleport")); bConsumed = true;
 		}
 		if (bConsumed) I.Sig = AceJ::Write(R.Data);
-		FVector V = AceJ::Vec3(R.Data, TEXT("velocity"), FVector(FLT_MAX));
-		if (V.X != FLT_MAX) { P->SetPhysicsLinearVelocity(AceCv::P(V)); }
+		// a component given as null is left to the simulation
+		FVal Vv = AceJ::Get(R.Data, TEXT("velocity"));
+		if (Vv.IsValid() && Vv->Type == EJson::Array && Vv->AsArray().Num() >= 3)
+		{
+			FVector Live = AceCv::PInv(P->GetPhysicsLinearVelocity());
+			double Want[3] = { Live.X, Live.Y, Live.Z };
+			for (int K = 0; K < 3; K++) if (Vv->AsArray()[K]->Type == EJson::Number) Want[K] = Vv->AsArray()[K]->AsNumber();
+			P->SetPhysicsLinearVelocity(AceCv::P(FVector(Want[0], Want[1], Want[2])));
+		}
 		// the entity goes where the body went
 		if (Node) Node->SetWorldLocationAndRotation(P->GetComponentLocation() - P->GetComponentQuat().RotateVector(Rt.PrimOffset.FindRef(R.Ent->Key)), P->GetComponentQuat());
 		FVector Lv = AceCv::PInv(P->GetPhysicsLinearVelocity() + FVector::ZeroVector);
@@ -475,6 +507,21 @@ public:
 		TSet<FString> Seen;
 		if (Type == TEXT("overlap"))
 		{
+			// A triangle mesh cannot say where its nearest point is, and answers a sweep rather than an overlap, so a sphere that has
+			// not moved is swept the least distance: that gives how far in it is and which way is out. Whatever it does not find is
+			// answered by the overlap.
+			TArray<FHitResult> Sw;
+			W->SweepMultiByChannel(Sw, Origin, Origin + FVector(0, 0, 0.1f), FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere((float)Rad), Q);
+			for (const FHitResult& H : Sw)
+			{
+				if (!H.bStartPenetrating) continue;
+				FAceEnt* E = Owner(H.GetComponent());
+				if (!E || Seen.Contains(E->Key)) continue;
+				FVector N = H.Normal.GetSafeNormal(); if (N.IsNearlyZero()) N = FVector(0, 0, 1);
+				double D = FMath::Max(0.0, Rad - H.PenetrationDepth);
+				Seen.Add(E->Key);
+				Hits.Add(Hit(E, Origin - N * D, N, D));
+			}
 			TArray<FOverlapResult> Out;
 			W->OverlapMultiByChannel(Out, Origin, FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere((float)Rad), Q);
 			for (const FOverlapResult& O : Out)

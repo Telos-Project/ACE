@@ -121,7 +121,7 @@ public:
 	{
 		R.Set(TEXT("playing"), AceJ::B(false)); R.Set(TEXT("time"), AceJ::N(0)); R.Set(TEXT("duration"), AceJ::N(0)); R.Set(TEXT("finished"), AceJ::B(false));
 	}
-	virtual void Change(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override { I.S = TEXT(""); }
+	// (a patch of the speed, as a walking document sends every frame, is not a new clip: Update sees a different clip for itself)
 	virtual void Update(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
 	{
 #if ACE_GLTF
@@ -150,6 +150,18 @@ public:
 			if (Asset) { FglTFRuntimeSkeletalAnimationConfig Ac; Ac.bRootMotion = true; /* keeps the rig's root turn (a Z-up biped under a Y-up root), as the other engines do */ Seq = Asset->LoadSkeletalAnimationByName(S->GetSkeletalMeshAsset(), Want, Ac); if (Seq) Rt.Keep.Add(Seq); }
 			if (!Seq) { R.Set(TEXT("playing"), AceJ::B(false)); return; }
 			I.D[2] = 1;
+			{
+				// the nodes above the skeleton's root bone: their turn is in the reference pose and not in the clip's track for the root
+				FQuat Turn = FQuat::Identity;
+				FString Root = S->GetSkeletalMeshAsset()->GetRefSkeleton().GetBoneName(0).ToString();
+				FglTFRuntimeNode Nd;
+				if (Asset && (Asset->GetNodeByName(Root, Nd) || Asset->GetNodeByName(Root.Replace(TEXT("_"), TEXT(":")), Nd)) && Nd.ParentIndex != INDEX_NONE)
+				{
+					FTransform Up;
+					if (Asset->BuildTransformFromNodeBackward(Nd.ParentIndex, Up)) Turn = Up.GetRotation();
+				}
+				In->SetRootTurn(Turn);
+			}
 			if (I.D[0]) { In->Play(Seq, Loop, Speed, R.Num(TEXT("blend"), 0)); I.D[1] = 1; }
 			else { In->Play(Seq, Loop, Speed, 0); In->Halt(); }
 		}

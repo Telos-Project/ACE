@@ -1545,7 +1545,20 @@ func _update_body(instance: Dictionary) -> void:
 	})
 
 	## The command itself is applied on the simulation's own clock, in
-	## _physics_process, and not here. See the note there.
+	## _physics_process, and not here. See the note there. What it asks is kept
+	## until a step has taken it: frames are drawn faster than the simulation
+	## steps, and a command that lasts one frame (a jump) would otherwise be
+	## replaced before any step saw it.
+	var asked = instance["data"].get("velocity")
+
+	if asked is Array:
+		var held: Array = instance.get("latched", [null, null, null])
+
+		for k in mini(3, asked.size()):
+			if asked[k] != null:
+				held[k] = asked[k]
+
+		instance["latched"] = held
 
 
 ## A standing instruction to the simulation belongs on the simulation's clock.
@@ -1577,13 +1590,20 @@ func _physics_process(_delta: float) -> void:
 			continue
 
 		var live = body.linear_velocity
+		var held: Array = instance.get("latched", [null, null, null])
 
-		## A component given as null is left to the simulation.
-		body.linear_velocity = Vector3(
-			float(asked[0]) if asked.size() > 0 and asked[0] != null else live.x,
-			float(asked[1]) if asked.size() > 1 and asked[1] != null else live.y,
-			float(asked[2]) if asked.size() > 2 and asked[2] != null else live.z
-		)
+		## A component given as null is left to the simulation, unless an
+		## earlier frame asked for one that no step has yet taken.
+		var want = [live.x, live.y, live.z]
+
+		for k in 3:
+			if asked.size() > k and asked[k] != null:
+				want[k] = float(asked[k])
+			elif held[k] != null:
+				want[k] = float(held[k])
+
+		body.linear_velocity = Vector3(want[0], want[1], want[2])
+		instance["latched"] = [null, null, null]
 
 
 func _update_query(instance: Dictionary) -> void:
@@ -1634,12 +1654,48 @@ func _update_query(instance: Dictionary) -> void:
 			params.exclude = [mine.get_rid()]
 
 		var shaped = space.intersect_shape(params, 32)
+
+		var apart: Array[RID] = []
+		if mine != null:
+			apart.append(mine.get_rid())
+
 		for result in shaped:
 			var found = _describe_collision(result.get("collider"), origin,
 				wanted)
 
-			if not found.is_empty():
-				hits.append(found)
+			if found.is_empty():
+				continue
+
+			## The nearest point of the other body, not its centre: asked of
+			## the simulation with everything else put aside.
+			var aside: Array[RID] = apart.duplicate()
+			for other in shaped:
+				if other["rid"] != result["rid"]:
+					aside.append(other["rid"])
+
+			params.exclude = aside
+			var rest = space.get_rest_info(params)
+
+			if not rest.is_empty() and rest.get("rid") == result["rid"]:
+				var point: Vector3 = rest["point"]
+				var out: Vector3 = origin - point
+				var far = out.length()
+				var normal: Vector3 = rest["normal"]
+
+				if far > 0.0001:
+					if normal.dot(out) < 0.0:
+						normal = -normal
+				elif normal.length() < 0.0001:
+					normal = Vector3.UP
+
+				found = {
+					"target": found["target"],
+					"point": [point.x, point.y, point.z],
+					"normal": [normal.x, normal.y, normal.z],
+					"distance": far
+				}
+
+			hits.append(found)
 	else:
 		var direction = _ops.vector(data.get("direction"),
 			Vector3(0, 0, -1)).normalized()
@@ -1783,6 +1839,7 @@ func _describe_collision(collider, origin: Vector3, wanted) -> Dictionary:
 
 func _reflect() -> void:
 	var live = {}
+	var own_nodes = {}
 
 	for record in resolved["entities"]:
 		if record.get("scene") == false:
@@ -1830,12 +1887,17 @@ func _reflect() -> void:
 		## attributed however the node has been reparented.
 		node.set_meta("ace_entity", record["key"])
 
-		## (An entity nested in this one has an identity of its own, which is not this.)
+		## (An entity nested in this one has an identity of its own, which is not this, nor is anything under it.)
+		if own_nodes.is_empty():
+			for each in nodes.values():
+				if is_instance_valid(each):
+					own_nodes[each.get_instance_id()] = true
+
 		for child in node.get_children():
-			if child is Node3D and not child.has_meta("ace_entity"):
+			if child is Node3D and not own_nodes.has(child.get_instance_id()):
 				child.set_meta("ace_entity", record["key"])
 				for grand in child.get_children():
-					if grand is Node3D and not grand.has_meta("ace_entity"):
+					if grand is Node3D and not own_nodes.has(grand.get_instance_id()):
 						grand.set_meta("ace_entity", record["key"])
 
 		var world = node.global_position

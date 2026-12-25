@@ -35,3 +35,7 @@ It also uses [ffmpeg-static](https://www.npmjs.com/package/ffmpeg-static) (insta
 If you use the plugin without the exporter, put `include/quickjs.h` and `lib/Win64/qjs.lib` (static, Release, `/MD`) in that folder yourself.
 
 Places the document names on the web (a model, a picture, a sound) are fetched when the game is built, into `assets/remote`, and `assets/remote.json` maps each location to its file; the engine never goes to the network.
+
+## Skies and environment pictures
+A cube texture (`cube: true`) may name six faces (`_px _py _pz _nx _ny _nz`), a Radiance `.hdr` panorama, or a Babylon `.env`. The exporter makes the last two into six PNG faces (`export/envFaces.mjs`; the faces are 8-bit, the range beyond the screen's rolled off), so Unreal reads pictures only. The sky is a box of six unlit faces round the view, which does not turn with it.
+The background is pure black (`#000000`) when the document gives none.

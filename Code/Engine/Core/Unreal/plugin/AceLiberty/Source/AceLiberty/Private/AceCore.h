@@ -256,7 +256,6 @@ public:
 
 	/** The entity tree is gathered again at the start of a frame when this is set: by a new external package, or a document change that added or removed something. */
 	double SmoothFps = 0;
-	bool FlatSky = false;   // the world's background is a colour: there is no atmosphere to light the scene, so the lights are given more
 	bool HasWorldText = false, TextLightDone = false;
 	TMap<FString, FString> Remote;   // a place on the web -> the file saved for it
 	float PrevMx = 0, PrevMy = 0; bool PointerSeen = false, CursorLocked = false;

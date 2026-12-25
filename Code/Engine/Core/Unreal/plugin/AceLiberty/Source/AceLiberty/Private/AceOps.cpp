@@ -73,6 +73,58 @@ FAcePix* UAceSubsystem::LoadPixels(const FString& Location)
 
 // ---------------------------------------------------------------- world
 
+// The six pictures of a cube a world's background names, drawn as the inside of a box round the viewer (far off, unlit, and turning with the world and not with the view).
+// The faces not named are the common ones: _px _py _pz _nx _ny _nz, in JPEG, or in PNG for an .env or .hdr, which the exporter made into six. A cube is looked for in each of the
+// texture's locations, in order. Returns whether there is a sky of it.
+static bool AceBindSkyCube(UAceSubsystem& Rt, const FString& TextureKey)
+{
+	if (!Rt.View) return false;
+	if (Rt.Assets.Contains(TEXT("skycube"))) return true;
+	FAceRec* const* Found = Rt.RecByKey.Find(TextureKey);
+	if (!Found || !*Found || !(*Found)->Bool(TEXT("cube"), false)) return false;
+	FAceRec* T = *Found;
+	TArray<FString> Named = AceJ::StrList(AceJ::Get(T->Data, TEXT("faces")));
+	for (const FString& Loc : T->Sources())
+	{
+		FString Kind = Loc.Left(Loc.Find(TEXT("?")) == INDEX_NONE ? Loc.Len() : Loc.Find(TEXT("?"))).ToLower().EndsWith(TEXT(".env")) || Loc.Left(Loc.Find(TEXT("?")) == INDEX_NONE ? Loc.Len() : Loc.Find(TEXT("?"))).ToLower().EndsWith(TEXT(".hdr")) ? TEXT("png") : TEXT("jpg");
+		TArray<FString> Faces = Named.Num() == 6 ? Named : TArray<FString>({ TEXT("_px.") + Kind, TEXT("_py.") + Kind, TEXT("_pz.") + Kind, TEXT("_nx.") + Kind, TEXT("_ny.") + Kind, TEXT("_nz.") + Kind });
+		FString Stem = Rt.Resolve(Loc);
+		TArray<UTexture2D*> Pics;
+		for (const FString& F : Faces) { UTexture2D* Pic = Rt.PictureOf(Stem + F, false, false); if (!Pic) break; Pics.Add(Pic); }
+		if (Pics.Num() != 6) continue;
+		UMaterialInterface* Bm = AceTexturedBase(true, 0);
+		if (!Bm) return false;
+		// (document axes: x right, y up, z toward the viewer) centre, right and up of each face as seen from inside: +x -x +y -y -z(the way a view looks at first) +z
+		struct FFace { FVector C, R, U; };
+		const FFace Sides[6] = {
+			{ FVector(1, 0, 0), FVector(0, 0, 1), FVector(0, 1, 0) }, { FVector(0, 1, 0), FVector(1, 0, 0), FVector(0, 0, 1) }, { FVector(0, 0, -1), FVector(1, 0, 0), FVector(0, 1, 0) },
+			{ FVector(-1, 0, 0), FVector(0, 0, -1), FVector(0, 1, 0) }, { FVector(0, -1, 0), FVector(1, 0, 0), FVector(0, 0, -1) }, { FVector(0, 0, 1), FVector(-1, 0, 0), FVector(0, 1, 0) } };
+		const double D = 100000.0;
+		UProceduralMeshComponent* Box = NewObject<UProceduralMeshComponent>(Rt.View);
+		Box->SetupAttachment(Rt.View->GetRootComponent());
+		Box->SetUsingAbsoluteRotation(true);
+		Box->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Box->SetCastShadow(false);
+		Box->bUseAsyncCooking = false;
+		for (int32 K = 0; K < 6; K++)
+		{
+			auto Ue = [&](const FVector& A) { return FVector(-A.Z, A.X, A.Y) * D * 1.002; };
+			TArray<FVector> V = { Ue(Sides[K].C - Sides[K].R + Sides[K].U), Ue(Sides[K].C + Sides[K].R + Sides[K].U), Ue(Sides[K].C + Sides[K].R - Sides[K].U), Ue(Sides[K].C - Sides[K].R - Sides[K].U) };
+			TArray<int32> Tr = { 0, 1, 2, 0, 2, 3 };
+			TArray<FVector> N = { FVector::UpVector, FVector::UpVector, FVector::UpVector, FVector::UpVector };
+			TArray<FVector2D> Uv = { FVector2D(0, 1), FVector2D(1, 1), FVector2D(1, 0), FVector2D(0, 0) };
+			Box->CreateMeshSection_LinearColor(K, V, Tr, N, Uv, TArray<FLinearColor>(), TArray<FProcMeshTangent>(), false);
+			UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Bm, Box);
+			Mid->SetTextureParameterValue(TEXT("BaseTex"), Pics[K]);
+			Box->SetMaterial(K, Mid);
+		}
+		Box->RegisterComponent();
+		Rt.Assets.Add(TEXT("skycube"), Box);
+		return true;
+	}
+	return false;
+}
+
 class FWorldOp : public FAceOp
 {
 public:
@@ -115,7 +167,8 @@ public:
 		// a background that is a colour is a colour behind everything: a sphere round the viewer, unlit
 		FVal Bg = R.Data->TryGetField(TEXT("background"));
 		bool BgColour = Bg.IsValid() && ((Bg->Type == EJson::String && Bg->AsString().StartsWith(TEXT("#"))) || Bg->Type == EJson::Array);
-		Rt.FlatSky = BgColour;
+		bool BgCube = false;
+		if (Bg.IsValid() && Bg->Type == EJson::Object) { FObj Bo = Bg->AsObject(); BgCube = AceBindSkyCube(Rt, AceJ::Str(Bo, TEXT("texture"), TEXT(""))); }
 		if (BgColour && Rt.View)
 		{
 			UStaticMeshComponent* Sp = Cast<UStaticMeshComponent>(Rt.Assets.FindRef(TEXT("backdrop")));
@@ -138,7 +191,7 @@ public:
 			if (UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(Sp->GetMaterial(0))) Mid->SetVectorParameterValue(TEXT("Color"), AceCv::Color(Bg, FLinearColor::Black));
 			if (UCameraComponent* Cc = Rt.View->GetCameraComponent()) { Cc->OrthoFarClipPlane = 1.0e6f; Cc->OrthoNearClipPlane = 1.f; }
 		}
-		else if (R.Has(TEXT("background")) && !BgColour && !Rt.Assets.Contains(TEXT("sky")))
+		else if (R.Has(TEXT("background")) && !BgColour && !BgCube && !Rt.Assets.Contains(TEXT("sky")))
 		{
 			USkyAtmosphereComponent* A = NewObject<USkyAtmosphereComponent>(Rt.Holder);
 			A->SetupAttachment(Rt.Holder->GetRootComponent());
@@ -306,9 +359,11 @@ public:
 		if (Vs.Num() >= 3) M->CreateMeshSection_LinearColor(0, Vs, Ts, Ns, Us, Cols, Tan, Collide);
 		if (Collide)
 		{
-			M->SetCollisionEnabled(Solid ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::QueryOnly);
+			// a body is stopped by the entity's collider when it has one; the mesh then only answers queries, or it would be a second, differently shaped, solid in the same place
+			bool Stops = Solid && (!HasCollider || Shape == TEXT("heightmap"));   // (a heightmap's collider is the mesh itself)
+			M->SetCollisionEnabled(Stops ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::QueryOnly);
 			M->SetCollisionObjectType(ECC_WorldStatic);
-			M->SetCollisionResponseToAllChannels(Solid ? ECR_Block : ECR_Ignore);
+			M->SetCollisionResponseToAllChannels(Stops ? ECR_Block : ECR_Ignore);
 			M->SetCollisionResponseToChannel(ECC_Visibility, ECR_Overlap);
 		}
 		else M->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -674,8 +729,8 @@ public:
 		FLinearColor Col = AceCv::Color(AceJ::Get(R.Data, TEXT("color")), FLinearColor::White);
 		double Inten = R.Num(TEXT("intensity"), 1);
 		if (ULightComponent* Lc = Cast<ULightComponent>(L)) Lc->SetLightColor(Col);
-		if (USkyLightComponent* S = Cast<USkyLightComponent>(L)) { S->SetIntensity((float)(Inten * (Rt.FlatSky ? 6.0 : 0.8))); S->SetLowerHemisphereColor(Col * 0.5f); S->RecaptureSky(); return; }
-		if (UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(L)) { D->SetAtmosphereSunLight(true); D->SetIntensity((float)(Inten * (Rt.FlatSky ? 4.0 : 0.9))); D->SetCastShadows(R.Has(TEXT("shadow"))); return; }
+		if (USkyLightComponent* S = Cast<USkyLightComponent>(L)) { S->SetIntensity((float)(Inten * 0.8)); S->SetLowerHemisphereColor(Col * 0.5f); S->RecaptureSky(); return; }
+		if (UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(L)) { D->SetAtmosphereSunLight(true); D->SetIntensity((float)(Inten * 0.9)); D->SetCastShadows(R.Has(TEXT("shadow"))); return; }
 		if (USpotLightComponent* Sp = Cast<USpotLightComponent>(L)) { Sp->SetOuterConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI)); Sp->SetInnerConeAngle((float)(R.Num(TEXT("angle"), 0.7) * 180.0 / PI * 0.7)); }
 		if (UPointLightComponent* P = Cast<UPointLightComponent>(L))
 		{

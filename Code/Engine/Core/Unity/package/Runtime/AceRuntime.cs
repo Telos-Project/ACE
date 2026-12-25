@@ -303,7 +303,10 @@ namespace Ace
 			var an = new Dictionary<string, object>();
 			an["x"] = (double)(m.x / w); an["y"] = (double)(m.y / h);
 			// how far it moved since the last frame, in shares of the screen (up is positive)
-			an["dx"] = HavePointer ? (double)((m.x - PrevPointer.x) / w) : 0.0; an["dy"] = HavePointer ? (double)((m.y - PrevPointer.y) / h) : 0.0;
+			// a locked cursor stays put, so the position says nothing; the device's own motion counts do
+			double ddx = HavePointer ? (double)((m.x - PrevPointer.x) / w) : 0.0, ddy = HavePointer ? (double)((m.y - PrevPointer.y) / h) : 0.0;
+			if (Cursor.lockState == CursorLockMode.Locked) { try { ddx = Input.GetAxisRaw("Mouse X") * 10.0 / w; ddy = Input.GetAxisRaw("Mouse Y") * 10.0 / h; } catch (Exception) { } }   // the stock axes scale a count by 0.1
+			an["dx"] = ddx; an["dy"] = ddy;
 			PrevPointer = m; HavePointer = true;
 			pad["analog"] = an;
 			J.Ensure(J.Ensure(cu["pointer-0"] as Dictionary<string, object>, "properties"), "tags");

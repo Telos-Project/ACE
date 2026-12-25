@@ -206,7 +206,7 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | gravity | vec3 | [0,-9.81,0] | Omit or set null to disable physics simulation entirely |
-| background | color \| reference | [0,0,0,1] | A color, or `{ "texture": <path> }` referencing a cube texture, which becomes the sky and the environment. It follows the document: a patch that names another cube texture (both loaded, neither made again) gives the world the other sky and the other light, at once. The sky is scenery and never answers a query. A background whose alpha is zero shows nothing at all, which is what an augmented session needs: the camera passthrough shows wherever the document has drawn nothing. The same document on a screen shows black |
+| background | color \| reference | [0,0,0,1] | Pure black (`#000000`) unless the document says otherwise, in every adapter: what is behind everything, with no sky or colour given, and where a sky could not be made, is black and never an engine's own default colour. A color, or `{ "texture": <path> }` referencing a cube texture, which becomes the sky and the environment. It follows the document: a patch that names another cube texture (both loaded, neither made again) gives the world the other sky and the other light, at once. The sky is scenery and never answers a query. A background whose alpha is zero shows nothing at all, which is what an augmented session needs: the camera passthrough shows wherever the document has drawn nothing. The same document on a screen shows black |
 | horizon | number | 1000 | Sky radius |
 | ambient | color | [0,0,0] | Ambient light contribution |
 | fog | object | — | `{ color, near, far }` for a linear fog, or `{ color, density }` for an exponential-squared haze. A fog colour is a display colour: it is mixed in after the gamma curve |
@@ -433,7 +433,7 @@ declared by `data.size`; both are required in that case.
 | mipmaps | boolean | true | |
 | srgb | boolean | true | Whether to interpret samples as sRGB |
 | flip | boolean | false | Flip vertically on load |
-| cube | boolean | false | Treat as a cubemap. `source` is the common prefix of six face files |
+| cube | boolean | false | Treat as a cubemap. A location in `source` is the common prefix of six face files (`_px _py _pz _nx _ny _nz`, `.jpg`), or one file that is a cube in itself: a Radiance `.hdr` (an equirectangular panorama, the middle of which is the way a view looks at first, `-z`), or a Babylon `.env` (a prefiltered environment, of which the sharpest level is the cube). Each location in a list of sources is tried in turn, and the first that can be read is the cube. An adapter reads the formats it can and reports (`error`) those it cannot; it may keep a high-dynamic-range picture as 8-bit colour (what is brighter than the screen rolled off), and a game must not depend on the range beyond it. A cube made of a panorama has faces 512 pixels wide |
 | faces | string[] | — | Explicit face file names, in place of the common prefix |
 
 **state**

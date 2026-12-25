@@ -46,6 +46,8 @@ namespace Ace
 		public override object Create(Rt rt, Rec r)
 		{
 			var go = rt.GoOf(r.Ent);
+			var proxy = go.GetComponent<AceProxy>();
+			if (proxy != null) { var pc = go.GetComponent<Collider>(); UnityEngine.Object.DestroyImmediate(proxy); if (pc != null) UnityEngine.Object.DestroyImmediate(pc); }
 			var mi = rt.InstOf(r.Ent.Comp("mesh"));
 			var mo = mi != null ? mi.Obj as MeshObj : null;
 			string shape = r.Str("shape", "auto");
@@ -96,7 +98,7 @@ namespace Ace
 					}
 			}
 			c.isTrigger = r.Bool("trigger", false);
-			var pm = new PhysicsMaterial { dynamicFriction = (float)r.Num("friction", 0.5), staticFriction = (float)r.Num("friction", 0.5), bounciness = (float)r.Num("restitution", 0) };
+			var pm = new PhysicsMaterial { dynamicFriction = (float)r.Num("friction", 0.5), staticFriction = (float)r.Num("friction", 0.5), bounciness = (float)r.Num("restitution", 0), frictionCombine = PhysicsMaterialCombine.Minimum };
 			c.sharedMaterial = pm;
 			if (go.GetComponent<AceContacts>() == null) go.AddComponent<AceContacts>();
 			rt.GoOf(r.Ent);
