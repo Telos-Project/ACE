@@ -1470,6 +1470,37 @@ How a stream is coded is the machine's; a game that is to be played on more than
 
 **What a machine allows is its own.** A page is held to `ws://` and `wss://` (and a page served over `https` to `wss://`), to the microphone and camera only after the player agrees, and to no `"tcp"` or `"udp"`; a program may be allowed all of them, and a host may ask the player before a document reaches a machine it was not loaded from. Sound and pictures are only ever sent after the player has agreed to *that* stream, and a host shall make it plain, as long as it lasts, that the microphone, camera or screen is in use. Everything a document sends or is sent is as safe as the other end: a document shall treat what is in `inbox` as untrusted, as it would anything a stranger typed, and a game that lets players act on one another shall have a server decide what happens, and not the other players' machines.
 
+### 2.3.34 - listen
+
+The player's speech, as text. The machine listens through the microphone and, each time the player has said something and it is understood, puts the words in `state.transcript`, so that a document can answer: speech, said back by `speech` (§2.3.22), by an `audio` (§2.3.11) or by a person on the network (§2.3.31), is what turns this into a conversation. How the words are made out, in which languages and how well, belongs to the machine the game runs on, as the voices of `speech` do; a game written for it shall not suppose that what it hears is right, nor that it is heard at all (`state.supported`).
+
+The machine asks the player before it listens, and shows that the microphone is in use for as long as it is. Where the words are made out, on the machine or by a service that the machine sends the sound to, is the machine's; a machine where `state.supported` is false has no recognition, and a game for more than one kind of machine gives the player another way to say it, as it does for any input a machine lacks.
+
+**What it hears of itself.** The microphone hears what the machine plays, and a document that has voices of its own would take them for the player. The document keeps its own voice out: it sets `mute` while anything of its own is being said (`speech.state.speaking`, `audio.state.playing`) and for a moment after, and a document that is careful too throws away what it hears that is only what it has said. A machine may do more (cancel the echo, tell the voices apart) but a document shall not suppose that it does.
+
+**data**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| lang | string | "en" | The language that is listened for (a language prefix, as `speech.lang` is: "en", "de", "en-GB") |
+| interim | boolean | false | Also put what is being said, before it is finished, in `state.partial` |
+| mute | boolean | false | True stops listening (the machine lets the microphone go, and what was being said and not yet understood is thrown away); false begins again. Neither is instant: a machine may take a moment to start |
+| enabled | boolean | true | False is as `mute`, and keeps the component without asking for the microphone at all |
+
+**state**
+
+| Field | Type | Meaning |
+|---|---|---|
+| supported | boolean | The machine can make out speech |
+| listening | boolean | The microphone is in use and the machine is waiting to hear |
+| transcript | string | What the player last said, once it was understood. It stays until the next thing |
+| confidence | number | 0 to 1: how sure the machine is that `transcript` is what was said, if it says |
+| revision | integer | How many things have been understood since the document began. It changes with each, so that the same words said twice are two things |
+| partial | string | What is being said and is not yet understood (only when `interim` is true; empty when nothing is) |
+| error | string | Why it is not listening, when it is not and was asked to: `"denied"` (the player said no), `"unsupported"`, `"nomicrophone"`, `"network"` (a machine that makes it out elsewhere could not reach it; it tries again), or the machine's own words |
+
+*Note.* A game should tell the player when what they say is sent to a service outside the machine.
+
 ## 2.4 - Scripts
 
 ### 2.4.1 - Blunt Scripts

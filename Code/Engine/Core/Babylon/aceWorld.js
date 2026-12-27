@@ -12,6 +12,7 @@
 		           by chunk, with a model per distance band.
 		particles  A particle emitter.
 		speech     A voice, through the host's speech synthesis.
+		listen     The player's speech as text, through the host's speech recognition.
 		storage    A value the host keeps between sessions.
 		http       A request to the network, and its answer.
 		command    A command run on the machine (where the game is a program), and what it printed.
@@ -2485,6 +2486,268 @@
 
 			if(instance.object.synth != null)
 				instance.object.synth.cancel();
+		}
+	};
+
+	// ================================================================ listen
+
+	/*
+
+		The player's speech, as text. The adapter uses the host's speech
+		recognition (SpeechRecognition, which browsers have under their own
+		name and which some of them do by sending the sound to a service). Every thing
+		said and understood changes `state.revision` and is in
+		`state.transcript`.
+
+		`mute` (or `enabled: false`) lets the microphone go and throws away what
+		was being said; a document sets it while it is itself speaking, so as
+		not to hear itself.
+
+	*/
+	const listen = {
+
+		type: "listen",
+
+		language: data => {
+
+			let lang = typeof data.lang === "string" && data.lang !== "" ? data.lang : "en";
+
+			/* (a bare language is the commonest region of it: browsers want the region) */
+			return { en: "en-US", de: "de-DE", fr: "fr-FR", es: "es-ES", it: "it-IT", pt: "pt-BR", ja: "ja-JP", ko: "ko-KR", zh: "zh-CN", ru: "ru-RU", nl: "nl-NL" }[lang.toLowerCase()] || lang;
+		},
+
+		wanted: instance => instance.data.enabled !== false && instance.data.mute !== true,
+
+		onCreate: (context, instance) => {
+
+			let Recognition = root.SpeechRecognition || root.webkitSpeechRecognition || null;
+
+			let object = {
+				Recognition, recognition: null, want: false, timer: null, revision: 0,
+				blocked: false, failures: 0, lang: null, interim: null, record: instance.record, context, disposed: false, gesture: null
+			};
+
+			ace.setState(context, instance.record, {
+				supported: Recognition != null, listening: false, transcript: "", confidence: 0, revision: 0, partial: ""
+			});
+
+			if(Recognition == null)
+				ace.setState(context, instance.record, { error: "unsupported" });
+
+			listen.sync(context, instance, object);
+
+			return object;
+		},
+
+		onChange: (context, instance) => listen.sync(context, instance, instance.object),
+
+		/* (the machine may refuse to listen before the player has done anything: it is asked again at the first thing they do) */
+		sync: (context, instance, object) => {
+
+			if(object == null || object.disposed || object.Recognition == null)
+				return;
+
+			let wanted = listen.wanted(instance), lang = listen.language(instance.data), interim = instance.data.interim === true;
+
+			if(!wanted) {
+
+				if(object.want)
+					listen.stop(context, instance, object);
+
+				return;
+			}
+
+			if(object.want && (object.lang !== lang || object.interim !== interim))
+				listen.stop(context, instance, object);
+
+			if(!object.want && !object.blocked)
+				listen.start(context, instance, object, lang, interim);
+		},
+
+		start: (context, instance, object, lang, interim) => {
+
+			let recognition;
+
+			try {
+
+				recognition = new object.Recognition();
+
+			} catch(error) {
+
+				return ace.setState(context, instance.record, { error: "unsupported" });
+			}
+
+			object.want = true;
+			object.lang = lang;
+			object.interim = interim;
+			object.recognition = recognition;
+
+			recognition.continuous = true;
+			recognition.interimResults = interim;
+			recognition.maxAlternatives = 1;
+			recognition.lang = lang;
+
+			recognition.onstart = () => {
+
+				if(object.recognition !== recognition)
+					return;
+
+				object.failures = 0;
+				ace.setState(context, instance.record, { listening: true, error: null });
+			};
+
+			recognition.onresult = event => {
+
+				if(object.recognition !== recognition)
+					return;
+
+				let partial = "";
+
+				for(let i = event.resultIndex; i < event.results.length; i++) {
+
+					let result = event.results[i];
+					let text = String(result[0] != null ? result[0].transcript : "").trim();
+
+					if(result.isFinal) {
+
+						if(text !== "") {
+
+							object.revision++;
+
+							ace.setState(context, instance.record, {
+								transcript: text, confidence: result[0].confidence != null ? result[0].confidence : 0,
+								revision: object.revision, partial: ""
+							});
+						}
+
+					} else {
+
+						partial += text;
+					}
+				}
+
+				if(interim && partial !== "")
+					ace.setState(context, instance.record, { partial });
+			};
+
+			recognition.onerror = event => {
+
+				if(object.recognition !== recognition)
+					return;
+
+				let why = event != null ? event.error : "";
+
+				if(why === "not-allowed" || why === "service-not-allowed") {
+
+					/* said no, or has not yet been let (nothing done on the page): not asked again until the player does something */
+					object.want = false;
+					object.recognition = null;
+					object.blocked = true;
+					ace.setState(context, instance.record, { listening: false, error: "denied" });
+					listen.again(context, instance, object);
+
+				} else if(why === "audio-capture") {
+
+					object.want = false;
+					object.recognition = null;
+					object.blocked = true;
+					ace.setState(context, instance.record, { listening: false, error: "nomicrophone" });
+
+				} else if(why === "network") {
+
+					ace.setState(context, instance.record, { error: "network" });
+				}
+
+				/* "no-speech" and "aborted" are nothing wrong: it is begun again when it ends */
+			};
+
+			recognition.onend = () => {
+
+				if(object.recognition !== recognition)
+					return;
+
+				ace.setState(context, instance.record, { listening: false, partial: "" });
+
+				if(!object.want || object.disposed)
+					return;
+
+				/* it ends of itself after a silence or a pause in the network: begun again, more slowly the more often it fails at once */
+				object.failures++;
+				object.recognition = null;
+				object.want = false;
+
+				root.clearTimeout(object.timer);
+				object.timer = root.setTimeout(() => {
+
+					object.timer = null;
+					listen.sync(context, instance, object);
+
+				}, Math.min(5000, 150 * Math.pow(2, Math.min(object.failures - 1, 5))));
+			};
+
+			try {
+
+				recognition.start();
+
+			} catch(error) {
+
+				object.want = false;
+				object.recognition = null;
+			}
+		},
+
+		stop: (context, instance, object) => {
+
+			let recognition = object.recognition;
+
+			object.want = false;
+			object.recognition = null;
+
+			root.clearTimeout(object.timer);
+			object.timer = null;
+
+			if(recognition != null)
+				try { recognition.abort(); } catch(error) { }
+
+			if(!object.disposed)
+				ace.setState(context, instance.record, { listening: false, partial: "" });
+		},
+
+		/* a player who has not yet acted is asked again by the machine at the first thing they do */
+		again: (context, instance, object) => {
+
+			if(object.gesture != null || root.document == null)
+				return;
+
+			const retry = () => {
+
+				root.document.removeEventListener("pointerdown", retry, true);
+				root.document.removeEventListener("keydown", retry, true);
+				object.gesture = null;
+				object.blocked = false;
+				listen.sync(context, instance, object);
+			};
+
+			object.gesture = retry;
+			root.document.addEventListener("pointerdown", retry, true);
+			root.document.addEventListener("keydown", retry, true);
+		},
+
+		onDestroy: (context, instance) => {
+
+			let object = instance.object;
+
+			if(object == null)
+				return;
+
+			listen.stop(context, instance, object);
+			object.disposed = true;
+
+			if(object.gesture != null && root.document != null) {
+
+				root.document.removeEventListener("pointerdown", object.gesture, true);
+				root.document.removeEventListener("keydown", object.gesture, true);
+			}
 		}
 	};
 
@@ -4966,7 +5229,7 @@
 		}
 	};
 
-	ace.register([terrain, scatter, particles, speech, storage, http, command, socket, water, clouds]);
+	ace.register([terrain, scatter, particles, speech, listen, storage, http, command, socket, water, clouds]);
 
 	/* ================================================================ boot
 
