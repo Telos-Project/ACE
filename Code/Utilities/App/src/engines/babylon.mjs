@@ -22,7 +22,7 @@ export function preflight() { return []; }
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json", ".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".svg": "image/svg+xml", ".webp": "image/webp", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".mp4": "video/mp4", ".webm": "video/webm", ".hdr": "application/octet-stream", ".env": "application/octet-stream", ".wasm": "application/wasm" };
 
 async function indexHtml(ref) {
-	const url = `https://raw.githubusercontent.com/${REPO}/${ref}/Code/Engine/Core/Static/Babylon/index.html`;
+	const url = `https://raw.githubusercontent.com/${REPO}/${ref}/Code/Utilities/Static/Engines/Babylon/index.html`;
 	let html = null;
 	try {
 		const r = await fetch(url, { headers: { "User-Agent": "ACE-adapter-deps/1.0" }, signal: AbortSignal.timeout(15000) });
