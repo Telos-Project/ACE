@@ -1,8 +1,11 @@
 {
 	"name": "telos-ace",
-	"version": "1.0.1",
+	"version": "1.0.0",
 	"description": "Builds an ACE Liberty game (a game.json) for Babylon, Godot, Roblox, Unity or Unreal, and runs it.",
 	"license": "Apache-2.0",
+	"main": "bin/telos-ace.mjs",
+	"author": "",
+	"homepage": "https://github.com/Telos-Project/ACE",
 	"type": "module",
 	"bin": {
 		"telos-ace": "bin/telos-ace.mjs"
