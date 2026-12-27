@@ -7,16 +7,14 @@ adapters support. It says what a component looks like in a document, which field
 field means, and what the player sees and the document can read back as a result.
 
 A document is an APInt document in the form of G-Scene, in which entities stand for packages and
-components for utilities, as ACE defines. A game written to this protocol is written once, and an
-adapter for any engine renders it; this is ACE's *write once, render anywhere*. In this document a
-*host* is whatever an adapter runs in or on (an engine, a browser, a player's machine), and an
-*adapter* is what makes a host play a document.
+components for utilities, as ACE defines. A game written to this protocol is written once and
+rendered by an adapter for any engine: ACE's *write once, render anywhere*. A *host* is whatever an
+adapter runs in or on (an engine, a browser, a player's machine), and an *adapter* is what makes a
+host play a document.
 
-This document is arranged from the ground up. Section 2.1 is the foundations: how a document is
-written, what an entity is, how a frame runs, scripts, external packages and shaders. Section 2.2 is
-the core components. Section 2.3 is storage, the network and devices. Section 2.4 is the larger
-features of an environment: land, sea, clouds and sky. Section 2.5 is the optional convention for
-laying a game out in folders, and Section 2.6 is examples.
+This document is arranged from the ground up: the foundations (§2.1), the core components (§2.2),
+storage, the network and devices (§2.3), the larger features of an environment (§2.4), the optional
+folder convention (§2.5), and examples (§2.6).
 
 ## 2 - Contents
 
@@ -41,9 +39,8 @@ dialogue, saved progress, and any part of a world that outlives the moment being
 A package containing no component anywhere beneath it is not part of the scene: it is a filing
 system, not a place.
 
-The distinction is the document's own, and needs nothing added to APInt to express: the tag marks a
-utility as part of the scene, and everything untagged is simply data that happens to be kept in the
-same file as the scene that reads it.
+The distinction is the document's own: the tag marks a utility as part of the scene, and everything
+untagged is data that happens to be kept in the same file.
 
 ##### 2.1.1.2 - Property Layout
 
@@ -87,7 +84,7 @@ Entity `meta.data`:
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | position | vec3 | [0,0,0] | Translation, relative to parent entity |
-| rotation | vec3 \| vec4 | [0,0,0] | Length 3 = angles in radians `[x, y, z]`: x tilts about X (pitch), y turns about Y (yaw), z rolls about Z. They are applied yaw first, then pitch, then roll, each about the axes the one before has already turned, so `[0, yaw, 0]` turns on the spot and `[pitch, yaw, 0]` looks up or down along the heading. Length 4 = quaternion XYZW |
+| rotation | vec3 \| vec4 | [0,0,0] | Length 3 = angles in radians `[x, y, z]`: x tilts about X (pitch), y turns about Y (yaw), z rolls about Z, applied yaw first, then pitch, then roll, each about the axes the previous has already turned, so `[0, yaw, 0]` turns on the spot and `[pitch, yaw, 0]` looks up or down along the heading. Length 4 = quaternion XYZW |
 | scale | vec3 \| number | [1,1,1] | A single number scales uniformly |
 | space | string | "parent" | "parent", "world", "screen", or "camera" |
 | enabled | boolean | true | If false, the entity and its descendants are inert and not drawn. See below |
@@ -95,9 +92,8 @@ Entity `meta.data`:
 | anchor | boolean | false | XR only. `true` requests a persistent spatial anchor at this pose. Any other value (an entity may keep a point called `anchor` of its own) is ordinary data and requests nothing |
 
 An entity's `meta.data` may carry any other fields. They have no effect on the scene and are the
-document's own: scripts read and write them freely, which is how an entity holds its health, its
-kind, its speed, where it is heading, and whatever else the game keeps about it. A name in the table
-above is reserved.
+document's own: scripts read and write them freely (health, kind, speed, a heading, whatever else
+the game keeps). A name in the table above is reserved.
 
 Entity `meta.state`:
 
@@ -155,12 +151,11 @@ newtons.
 **Colors.** Either a 3 or 4 element array of floats in [0,1] representing linear RGB(A), or a
 string in "#rrggbb" or "#rrggbbaa" form representing sRGB. Both are accepted wherever a colour is.
 
-**Sources.** Wherever a component takes a `source`, APInt 2.1.2 permits a list of locations in
-order of preference. Each is tried in turn, on whether it can be reached rather than on what its
-file extension suggests, and loading fails only when every candidate has failed. The component's
-state records which candidate succeeded. This is how a document that depends on third-party hosts
-degrades rather than breaks, and it holds for every component that loads something, not only
-models.
+**Sources.** Wherever a component takes a `source`, APInt 2.1.2 permits a list of locations in order
+of preference. Each is tried in turn, on whether it can be reached and not on its file extension;
+loading fails only when every candidate has failed, and the component's state records which
+succeeded. A document that depends on third-party hosts thereby degrades rather than breaks, for
+every component that loads something.
 
 **References.** A field documented as a *reference* holds an APInt element path, expressed either
 as a list of strings or as a period-delimited string (APInt §2.1.4). References resolve against the
@@ -195,10 +190,9 @@ Physics advances in fixed steps of `world.data.step` seconds, never by a frame's
 duration. Time that passes between frames is carried over and spent in whole steps, with a limit on
 how many are taken in one frame so that a stall cannot compound.
 
-The consequence, and the reason for the rule, is that a document is reproducible: the same document
-advanced the same number of frames produces the same state, at any frame rate. Documents driven by
-the Dynamic Declarative Simulation Pipeline depend on this, since an AI rewriting the simulation
-reference must be able to predict the effect of the rewrite.
+The reason is reproducibility: the same document advanced the same number of frames produces the
+same state at any frame rate, which documents driven by the Dynamic Declarative Simulation Pipeline
+depend on, since an AI rewriting the simulation reference must be able to predict the effect.
 
 ##### 2.1.2.6 - Order of a Frame
 
@@ -296,77 +290,72 @@ result as a dynamic list on its next execution. It is not yet specified here.
 ##### 2.1.4.5 - Object Input
 
 `input: "string"` (the default) is the form of §2.1.4.1, and every language has it. A language whose
-calls can be made with a structure may also take `input: "object"`: the script's first parameter is
-the document itself, and its second the script's path, as a list, and not as text. The script must
-not change the document it is given; it answers with a patch (or, for `output: "override"`, a whole
-document) as a structure, or as text as before. A language that cannot take one gives `state.error`
-("unsupported input") for a script that asks, and the script does not run. A document that uses
-only strings runs as it always has.
+calls can take a structure may also take `input: "object"`: the script's first parameter is the
+document itself and its second the script's path, as a list, not as text. The script must not change
+the document it is given; it answers with a patch (or, for `output: "override"`, a whole document),
+as a structure or as text. A language that cannot take one gives `state.error` ("unsupported input")
+for a script that asks, and the script does not run. A document that uses only strings runs as
+always.
 
-The document is not turned to text for such a script, nor parsed by it, so the cost of a script no
-longer grows with the size of the document it does not read.
+The document is not turned to text for such a script nor parsed by it, so a script's cost no longer
+grows with the size of a document it does not read.
 
-A script that changes the document it was given is in error, and what follows from it is undefined:
-it may change the document at once, behind the engine's back, which then does not know that it has
-changed. An engine may check for it, and the check is not part of the standard's meaning: a script
-with `strict: true` (or any such script, where the engine has a way of asking for it) is run
-against a copy that cannot be written to, in a form of the language that refuses a write, if there
-is one; a write is then an error of that script (§2.1.4.3), recorded in `state.error`, its patch is
-discarded, and the scripts after it run. Making the copy costs as much as the document is large,
-every time, so it is for finding the fault, and not for leaving on.
+A script that changes the document it was given is in error, and what follows is undefined: it may
+change the document at once, behind the engine's back. An engine may check for it, and the check is
+not part of the standard's meaning: a script with `strict: true` (or any such script, where the
+engine can be asked) is run against a copy that cannot be written to, in a form of the language that
+refuses a write, if there is one; a write is then an error of that script (§2.1.4.3), recorded in
+`state.error`, its patch is discarded, and the scripts after it run. Making the copy costs as much
+as the document is large, every time, so it is for finding the fault, not for leaving on.
 
 ##### 2.1.4.6 - Helper Scripts
 
-A script with `helper: true` is not run. Its code is placed before the code of every other script of
-the same language, in the order of the helpers (§2.2.18), as one body, so that what a helper
-declares (functions, constants) is in scope for the scripts after it, and each script is its own
-scope: names declared in one script are not seen by another. Helpers hold what scripts share
-(utilities for reading and patching the document, tables), once, and not once in every script.
+A script with `helper: true` is not run. Its code is placed before that of every other script of the
+same language, in the order of the helpers (§2.2.18), as one body, so what a helper declares
+(functions, constants) is in scope for the scripts after it, while each script is its own scope:
+names declared in one are not seen by another. Helpers hold what scripts share (utilities for
+reading and patching the document, tables) once, not in every script.
 
 ##### 2.1.4.7 - Script Merging
 
-The scripts of a frame are executed *as if* each were run alone, in the order of §2.1.4.3, with the
-document serialised for it, its answer parsed, and the patch applied, all before the next. What an
-engine does to make that cheaper is its own, so long as no script can tell:
+The scripts of a frame run *as if* each were run alone, in the order of §2.1.4.3, with the document
+serialised for it, its answer parsed and the patch applied before the next. What an engine does to
+make that cheaper is its own, so long as no script can tell:
 
-- The document is serialised once for the scripts that follow one another and change nothing, or
-  not at all for those that take objects (§2.1.4.5), and again after a script that has changed it.
+- The document is serialised once for scripts that follow one another and change nothing (not at all
+  for those that take objects, §2.1.4.5), and again after a script that has changed it.
 - The document is resolved again (§2.1.2) only when a script's patch could have changed a script
-  that has still to run: its existence, its code, its `enabled`, `order`, `input` or other data, its
-  tags, or what a package says of itself that its contents inherit. A patch that changes the data of
-  things that are not scripts does not, and the resolution is made once, after the last.
+  still to run: its existence, code, `enabled`, `order`, `input`, other data or tags, or what a
+  package says of itself that its contents inherit. A patch that changes only the data of things
+  that are not scripts does not, and resolution is made once, after the last.
 - A script that has compiled is kept while its code, and that of the helpers before it, has not
   changed.
 
-A script that is added, or whose code changes, during a frame runs, in its new form, from the next.
-A script that throws has its error recorded as itself (§2.1.4.3) and the scripts after it run.
+A script that is added, or whose code changes, during a frame runs in its new form from the next. A
+script that throws has its error recorded as itself (§2.1.4.3) and the scripts after it run.
 
 #### 2.1.5 - External Packages
 
-A package may be given as a string in place of an object (APInt §2.1.2). The string is a *location*,
-and the package it stands for is fetched, by a means the host chooses, and is integrated into the
-document in the string's place (APInt §2.1.2), where it stays for as long as the document names it.
-This is how a world is spread over several documents, with the parts brought in and sent away as
-they are needed: an island is a file; the document says where, and the game plays with the island
-that arrives. It is also how what several games share is kept apart from what is each game's: the
-player, the interface and the scripts that run them may be a file of their own, which each game
-names. The convention below is everything a document and its scripts may rely on; how a location
-is read (a file, a network request, a store of packages) is the host's own.
+A package may be given as a string in place of an object (APInt §2.1.2). The string is a *location*;
+the package it stands for is fetched, by a means the host chooses, and integrated into the document
+in the string's place (APInt §2.1.2), where it stays as long as the document names it. This is how a
+world is spread over several documents, with parts brought in and sent away as needed (an island is
+a file), and how what several games share (the player, the interface, their scripts) is kept apart
+from each game's own. This convention is everything a document and its scripts may rely on; how a
+location is read (a file, a network request, a store of packages) is the host's own.
 
 ##### 2.1.5.1 - Naming and Releasing
 
-A document names a location by having it as a package. It stops naming it by removing it (a patch
-that sets the package to `null`, §2.1.4.2), or by replacing it with another. Nothing else is needed
-to bring a part in or to send it away, and no script need call anything to do either: a script
-that wants an island present puts its location in the document, and one that wants it gone takes
-it out.
+A document names a location by having it as a package, and stops naming it by removing it (a patch
+that sets the package to `null`, §2.1.4.2) or replacing it. Nothing else brings a part in or sends
+it away, and no script calls anything to do either: a script that wants an island present puts its
+location in the document, and one that wants it gone takes it out.
 
-A location is requested the first time a document names it. It is *released* when the document no
-longer names it: the package it stood for is gone from the document (so that its entities and
-components are destroyed as any are that are removed, in the same step) and so is what the host
-holds of its state. A location named again after it was released is requested again; nothing from
-the first time is kept, so a part that was changed while it was in play comes back as its file has
-it.
+A location is requested the first time a document names it, and *released* when the document no
+longer names it: the package is gone from the document (its entities and components destroyed, as
+any removed are, in the same step) and so is what the host holds of its state. A location named
+again after release is requested again; nothing from before is kept, so a part changed while in play
+comes back as its file has it.
 
 A location named in more than one place is requested once and stands in each of them; it is
 released when the last of them goes.
@@ -390,18 +379,17 @@ rest of the reserved entity is, and what a script writes to it is discarded.
 ##### 2.1.5.3 - Content
 
 The package that arrives is a package like any other, and may carry entities, components, scripts
-and further string packages (these are requested and released in turn, and are released
-along with it). Its aliases are those of the place it stands in, so that two locations
-named in different places may hold the same names without meeting.
+and further string packages (requested and released in turn, and released along with it). Its
+aliases are those of the place it stands in, so two locations named in different places may hold the
+same names without meeting.
 
-A package that arrives *is* part of the document, from the frame after its state becomes `loaded`:
-in the place of the string there is the package, and scripts that are given the document as a
-structure see it as they see any other, read it and patch it. A patch that goes into it changes
-the document's copy of it, which lasts for as long as the package does, and is not written back
-to the location: the file is what the package is when it arrives, and is not changed by play. For
-the same reason a package that is released, and requested again, is what its file says, and not
-what it was left as. What is to last past a part (taken items, defeated creatures, an opened
-door) belongs in a package that is not named by location, or in the document the player saves.
+A package that arrives *is* part of the document from the frame after its state becomes `loaded`:
+scripts given the document as a structure see it as any other, and can read and patch it. A patch
+into it changes the document's copy, which lasts as long as the package does, and is not written
+back: the file is what the package is when it arrives, not changed by play, so a package released
+and requested again is what its file says. What is to last past a part (taken items, defeated
+creatures, an opened door) belongs in a package not named by location, or in the document the player
+saves.
 
 A path that passes through a package that arrived is a path like any other (APInt §2.1.4): a
 document that names a file `midgard` at the root, and whose file has a package `player`, has
@@ -413,22 +401,20 @@ adjacent.
 A request is answered after the frame that made it, never within it. The first frame that has the
 package is a later one, of a number the host decides, and a document shall not suppose a part
 present before its state is `loaded`. Releasing is immediate: the frame after the document stops
-naming a location, nothing of it remains. Parts to be brought in should be named some distance
-before they are needed, and parts to be sent away should be released some distance after they
-are not, so that a player who stops at the edge of a distance does not see a part brought in and
-sent away on every other frame; a script that does this keeps the distances as two, one to name
-at and a longer to release at.
+naming a location, nothing of it remains. Parts should be named some distance before they are needed
+and released some distance after they are not, so a player who stops at the edge of a distance does
+not see a part brought in and sent away on every other frame; a script that does this keeps two
+distances, one to name at and a longer to release at.
 
 #### 2.1.6 - Shaders
 
-Some of what an adapter's host draws is drawn by a program for the graphics hardware, a *shader*:
-the blend of one picture into another by height on a `material` (§2.2.11), the grade of the whole
-picture (§2.2.15), the sway of a plant in the wind, and the like. A shader is written in a language
-that belongs to a graphics interface and not to ACE, so that one written for one interface cannot
-run on another. This section says how a game keeps the shaders it draws with *with the game*, in
-its assets, a version of each for every interface it is to run on, so that one document and one
-folder of assets are the whole game on every host; and what an adapter does when the shader it
-needs is not there.
+Some of what a host draws is drawn by a program for the graphics hardware, a *shader*: the blend of
+one picture into another by height on a `material` (§2.2.11), the grade of the whole picture
+(§2.2.15), the sway of a plant in the wind. A shader is written in a language that belongs to a
+graphics interface, not to ACE, so one written for one interface cannot run on another. This section
+says how a game keeps its shaders *with the game*, in its assets, a version for every interface it
+is to run on, so that one document and one folder of assets are the whole game on every host, and
+what an adapter does when the shader it needs is not there.
 
 A document does not name a shader. The component says what is to be drawn (a mix, a grade), and the
 *role* of the shader is the host's to know. The roles that ACE defines for the core components
@@ -625,7 +611,7 @@ Playback of named clips supplied by a mesh in the same entity, or by `source`.
 | blend | number | 0 | Seconds over which a change of `clip` is mixed rather than switched; see below |
 | weight | number | 1 | Blend weight when several animation components are active |
 | range | number | 600 | Metres. The clip is paused while the entity is switched off, behind the viewer or farther than this from it, and goes on from where it was when it is seen again |
-| look | object | — | `{ bone, neck, range, yaw, pitch, speed, clips }`. After the clip has set the pose of the frame, the figure's head follows the camera. `bone` and `neck` are the ends of the names of the head's and the neck's joints ("head" and "neck"); the way the figure faces is taken from its hips (across from the joint `l thigh` to `r thigh`, turned a quarter, the way chosen once from where the toes, `l toe0` and `r toe0`, lie from the feet, `l foot` and `r foot`; a figure without thighs is read from its feet alone). The joints are brought up to date as the clip has just left them before they are read, and the turn is added to the pose the clip gave, so that nothing builds up from frame to frame. The head is made to point at the viewer (not to move as far as would be needed from the clip's pose: two clips hold the head differently, and a gaze that only added to the clip's pose would jump when the clip changed): the direction it is to point is limited to `yaw` (sideways from the way the figure faces, radians, 1) and `pitch` (up or down, 0.5), eased at `speed` (4) per second, and 85% of the turn to it is made (the neck 40% of that and the head 60%), the share eased in and out with the viewer's coming and going. The axis of the head that points the way it faces is found once. A viewer farther than `range` metres (18), or nearly behind the figure, is not looked at, and the head returns to the clip's; with `clips` (a list of words), the figure looks only while the clip that plays has one of them in its name (`["Idle"]`: a person who walks looks where they go) |
+| look | object | — | `{ bone, neck, range, yaw, pitch, speed, clips }`. After the clip has set the frame's pose, the figure's head follows the camera. `bone` and `neck` are the ends of the names of the head and neck joints (`"head"`, `"neck"`). The way the figure faces is taken from its hips (across from joint `l thigh` to `r thigh`, turned a quarter, the sign chosen once from where the toes `l toe0` and `r toe0` lie from the feet `l foot` and `r foot`; a figure without thighs is read from its feet alone). Joints are brought up to date as the clip left them before they are read, and the turn is added to the clip's pose, so nothing builds up from frame to frame. The head is made to point at the viewer, not moved by an amount from the clip's pose (two clips hold the head differently, so a gaze that only added to the pose would jump when the clip changed): the direction is limited to `yaw` (sideways from the way the figure faces, radians, 1) and `pitch` (up or down, 0.5), eased at `speed` (4) per second, and 85% of the turn is made (the neck 40% of it, the head 60%), the share eased in and out as the viewer comes and goes. The axis of the head that points the way it faces is found once. A viewer farther than `range` metres (18), or nearly behind the figure, is not looked at, and the head returns to the clip's; with `clips` (a list of words), the figure looks only while the playing clip has one of them in its name (`["Idle"]`: a person who walks looks where they go) |
 | range | vec2 | — | Sub-range of the clip, in seconds |
 | play | boolean | — | *Consumable.* |
 | stop | boolean | — | *Consumable.* |
@@ -748,17 +734,17 @@ thumbstick. `xr.scale` is the fraction of the device's own resolution to draw at
 device's choice). `xr.near` and `xr.far` replace the camera's `near` and `far` while presenting.
 While presenting, `world.post.finish` is not applied.
 
-Presence of the `xr` field is a request to present this camera in an immersive session; absence
-means no session is requested. Sessions are never started on their own: whatever entry and exit
-control the platform provides is left in place. Where a session cannot be offered the request is
-simply not taken up, so the same document runs unchanged on a device with no headset.
+Presence of `xr` is a request to present this camera in an immersive session; absence requests none.
+Sessions are never started on their own: whatever entry and exit control the platform provides is
+left in place. Where a session cannot be offered the request is not taken up, so the same document
+runs unchanged on a device with no headset.
 
-While presenting, the headset's pose is reported relative to the document: `pose` is in world space
-and `offset` is relative to the camera's entity, so that a document turning about the head has a
-value whose frame it can rely on. The document's transform of the camera's entity is where the
-viewer is, and locomotion is expressed exactly as it is without a session. In a floor-relative space
-the headset measures eye height itself, so a document that raises its camera for a flat view is
-responsible for lowering it again while presenting.
+While presenting, the headset's pose is reported relative to the document: `pose` in world space and
+`offset` relative to the camera's entity, so a document turning about the head has a value whose
+frame it can rely on. The document's transform of the camera's entity is where the viewer is, and
+locomotion is expressed as without a session. In a floor-relative space the headset measures eye
+height itself, so a document that raises its camera for a flat view must lower it again while
+presenting.
 
 A viewer's reference space carries a position and a heading, and nothing else usefully. A document
 wanting its subject to look or travel up and down should move the subject rather than tilt the
@@ -804,9 +790,9 @@ however long the frame was. Needs `world.physics`.
 
 The entity's own position is how a document *teleports* the body: put it somewhere other than where
 the state says it is, and the body is taken there and held (`settled` false) until the world round
-it is solid, and then released. A document that writes the position every frame writes what the
-state said. The body moves after the frame's scripts and before probes are answered (§2.1.2.6), so a
-probe sees where the body now is.
+it is solid, then released. A document that writes the position every frame writes what the state
+said. The body moves after the frame's scripts and before probes are answered (§2.1.2.6), so a probe
+sees where the body now is.
 
 **What is solid to it** is what the document already says is solid, near the body and only there:
 
@@ -910,10 +896,10 @@ refers to them: `engine.controllers.xr-controller-left`. A device that reports n
 addressed as `none`.
 
 **select** is the one action every kind of immersive input can make: a trigger pulled on a
-controller, a pinch of a tracked hand, and a tap on the screen of a phone. A controller reports it
-alongside `trigger`, so that a document binding to `select` needs no second binding for any of the
-three. A controller is present whether or not there is a gamepad behind it — a phone in a session
-has a ray and a select and nothing else.
+controller, a pinch of a tracked hand, a tap on a phone's screen. A controller reports it alongside
+`trigger`, so a document binding to `select` needs no second binding for any of the three. A
+controller is present whether or not a gamepad is behind it: a phone in a session has a ray and a
+select and nothing else.
 
 Analog values are in [-1,1] for axes and [0,1] for triggers and pressure. A stick pushed away from
 the person reads positive on every device. Inputs the list above does not name are reported under
@@ -1026,12 +1012,12 @@ opaque white material is used. Materials are shared across entities by reference
 Each value of `maps` is either a literal location string or a texture reference of the form
 `{ "texture": <element path> }`.
 
-A literal location that names a video file (`.mp4`, `.webm`, `.ogv` or `.m4v`) is a moving picture:
-it is played without sound, from the start, and again whenever it ends. It is a map like any other,
-so a plane with an unlit material whose base map is a video is a screen. Until the video has a
-picture to show, the surface is not shown at all (what is behind it is), and `loaded` is false; if
-the video cannot be played the surface stays unshown and `loaded` becomes true, so that a still
-picture placed behind it is what is seen.
+A literal location that names a video file (`.mp4`, `.webm`, `.ogv` or `.m4v`) is a moving picture,
+played without sound from the start and again whenever it ends. It is a map like any other, so a
+plane with an unlit material whose base map is a video is a screen. Until the video has a picture
+the surface is not shown at all (what is behind it is) and `loaded` is false; if the video cannot be
+played the surface stays unshown and `loaded` becomes true, so a still picture placed behind it is
+what is seen.
 
 **state**
 
@@ -1049,16 +1035,15 @@ form `{ positions, normals, uvs, indices, colors }`, each a flat number array. A
 it is a binary buffer whose layout is declared by `data.layout`.
 
 **Heightmap ground** is `shape: "heightmap"`, where `size` gives the horizontal extent, `elevation`
-the vertical range, and `segments` the tessellation. The heights come either from a greyscale image
-at `source`, or from `content` — as a string, JSON of the form `{ heights, resolution }` where each
+the vertical range, and `segments` the tessellation. The heights come from a greyscale image at
+`source`, or from `content`: as a string, JSON of the form `{ heights, resolution }` where each
 height is a number in [0,1]; as a number array, raw RGBA samples whose grid is declared by
 `data.resolution`. Columns run along +X and rows along -Z in every form, so the same ground is
 described whichever is used, and a document authored against a remote image can be tested against
 generated heights.
 
-Numeric heights are used at the precision given. An eight bit image has only 256 levels, which on
-a gentle grade is coarse enough to change the slope the surface reports and anything a document
-derives from it.
+Numeric heights are used at the precision given. An eight-bit image has only 256 levels, which on a
+gentle grade is coarse enough to change the slope the surface reports and anything derived from it.
 
 **data**
 
@@ -1079,29 +1064,27 @@ derives from it.
 | instances | object[] | — | Per-instance `{ position, rotation, scale }`, drawing the same mesh once for each. A tiled scene is thousands of copies of a handful of shapes, and a component apiece would be thousands of components to say the same thing |
 | node | string | — | For loaded models, show only the named sub-node |
 | opacity | number | 1 | How much of it can be seen; below 1 it is translucent. Changing only the opacity is cheap enough to do every frame |
-| dither | boolean | false | Fade by discarding pixels instead of blending them. A mesh with `dither: true` stays opaque (drawn with the opaque things, writing depth, hidden and shown by the depth test as any solid is), and `opacity` is the share of its pixels that are kept, in a fixed pattern of noise: it needs no sorting against anything translucent, so a thing that fades in front of another translucent surface or its own far side is right from every side. Prefer it for anything that fades out (a place that is going, a body that is falling). Translucency by blending remains right for glass, haze and soft particles, where the thing is meant to be seen through, and is ordered by `order` (below) and by distance within an order |
+| dither | boolean | false | Fade by discarding pixels instead of blending. A mesh with `dither: true` stays opaque (drawn with the opaque things, writing depth, hidden and shown by the depth test as any solid is), and `opacity` is the share of its pixels kept, in a fixed noise pattern. It needs no sorting against translucent things, so something fading in front of another translucent surface or its own far side is right from every side. Prefer it for anything that fades out (a place that is going, a body that is falling). Blending remains right for glass, haze and soft particles that are meant to be seen through, and is ordered by `order` (below) and by distance within an order |
 | order | integer | 0 | Draw layer; see below |
 
 2D sprites are expressed as `shape: "plane"` with a material carrying a `region`. Sprite sheets
 animate by patching that region.
 
 **Draw layers.** `order` is the layer of a translucent mesh or text. Within a layer, translucent
-surfaces are drawn far to near, measured to the middle of each, which puts a wide panel in front of
-text that lies across its corner; a higher layer is drawn later, over every lower one, and only the
+surfaces are drawn far to near, measured to the middle of each (which puts a wide panel in front of
+text lying across its corner); a higher layer is drawn later, over every lower one, and only
 surfaces of one layer are sorted against each other. Everything translucent in a world (by default
 at 5 to 8) sits below menus (10 to 20) and the heads-up display (30 to 32). An `order` of 10 or more
-makes the surface an *overlay*: it is drawn after everything else with its own depth, so a wall
-between it and the viewer does not hide it. A heads-up display or menu is an overlay, and may be
-placed far from the camera and scaled up, which keeps small position errors far from the world's
-origin from showing as shaking. The flat pieces of an overlay (planes, text) are painted in the
-order of their `order` and, within one order, from the far to the near, and are not tested against
-one another's depth: pieces that are millimetres apart in a world whose numbers are not that exact
-(a menu a long way from the middle of a large world) cannot then tilt into one another and cut
-across, however far the viewer is from the origin. Loaded models in an overlay do keep their own
-depth. (A loaded model in an overlay is drawn with the blended things too, with its depth laid down
-first, for the same reason. The flat pieces are drawn with the blended things whatever their
-material, since a group draws everything opaque before anything blended and would otherwise put an
-opaque picture under a dimming layer of a lower order.)
+makes the surface an *overlay*: drawn after everything else with its own depth, so a wall between it
+and the viewer does not hide it. A heads-up display or menu is an overlay, and may be placed far
+from the camera and scaled up, so small position errors far from the world's origin do not show as
+shaking. The flat pieces of an overlay (planes, text) are painted in `order` and, within one order,
+far to near, and are not depth-tested against one another, so pieces millimetres apart in a world
+whose numbers are not that exact (a menu a long way from the middle of a large world) cannot tilt
+into one another and cut across. Loaded models in an overlay keep their own depth, and are drawn
+with the blended things, their depth laid down first, for the same reason; the flat pieces are drawn
+with the blended things whatever their material, since a group draws everything opaque before
+anything blended and would otherwise put an opaque picture under a dimming layer of a lower order.
 
 **state**
 
@@ -1181,13 +1164,12 @@ world's depth: they are hidden by what is nearer than them and by nothing that i
 `world.post.finish` is `{ bloom: { threshold, weight, kernel, scale }, fxaa, msaa, grade: {
 exposure, saturation, contrast, shadows, highlights, vignette, sharpen } }`: a glow round anything
 much brighter than its surroundings and smoothed edges (`fxaa` is a filter over the finished
-picture; `msaa`, a number of samples a pixel, or `true` for 4, smooths the edges of everything as it
-is drawn, and is not taken on a screen of 1.5 or more pixels to a CSS pixel, where the edges are
-fine enough already), then one grading pass (a filmic tone curve in linear light, cool shadows and
-warm highlights as RGB multipliers, a vignette, a sharpen, and a little grain). It applies to the
-active camera. It is not applied while a camera is presenting in an immersive session. `fog`,
-`post`, `finish` and `sky` take effect in place when they alone change, so a document may change
-them every frame.
+picture; `msaa`, samples a pixel or `true` for 4, smooths the edges of everything as it is drawn,
+and is not taken on a screen of 1.5 or more pixels to a CSS pixel, where edges are fine enough
+already), then one grading pass (a filmic tone curve in linear light, cool shadows and warm
+highlights as RGB multipliers, a vignette, a sharpen, and a little grain). It applies to the active
+camera, and not while a camera is presenting in an immersive session. `fog`, `post`, `finish` and
+`sky` take effect in place when they alone change, so a document may change them every frame.
 
 #### 2.2.16 - query
 
@@ -1211,7 +1193,7 @@ result is written.
 | self | boolean | false | For `"overlap"`: also answer the entity that asks, and its descendants |
 | continuous | boolean | false | Answer every frame rather than once |
 | every | integer | 1 | With `continuous`: answer only every this many frames, each query on a frame of its own, and not at once when its aim is changed. For probes that need not be as fresh as the frame |
-| surfaces | string | — | `"all"`: a ray aimed straight down at ground that has a height grid (a landscape drawn from heights) also tests the other ground meshes (a roof, a floor, a bridge), and the higher surface that is nearer the ray's start wins. Without it such a ray is answered from that ground alone, which is much cheaper. Starting the ray just above a head, with `"all"`, finds the floor under a roof and not the roof |
+| surfaces | string | — | `"all"`: a ray aimed straight down at ground that has a height grid (a landscape drawn from heights) also tests the other ground meshes (a roof, a floor, a bridge), and the higher surface nearer the ray's start wins. Without it such a ray is answered from that ground alone, which is much cheaper. A ray started just above a head, with `"all"`, finds the floor under a roof and not the roof |
 | under | boolean | false | A ray aimed straight down at ground that has a height grid, and that starts *below* the ground normally finds nothing, since the ground is behind it. With `under` it answers with the ground above it, at a negative `distance`, so a body that has ended up inside a slope can still be told where the surface is |
 | (height-grid rays) | | | A single-hit ray that is not straight down, at ground that has a height grid, is answered by walking the ray along the grid (steps of about a metre, at most 256, the crossing of the ground in either direction narrowed by halving), not by the triangles of its chunks; the other meshes it may hit are tested as usual, and the nearer answers. The result has the same form (`target`, `point`, `normal`, `distance`) |
 
@@ -1230,42 +1212,41 @@ surface-relative rate of travel expressible.
 For `type: "overlap"`, every entity within the radius is answered rather than those along a line. An
 overlap does not answer the entity that asks, nor any entity below it in the tree (a person tagged
 `solid` would otherwise stand in themselves), unless `self` is true. `point` is the nearest point on
-the other body, `distance` is how far that lies from the query centre, and `normal` points from that
-point back toward the centre — so a document separates two bodies by moving along `normal` by
+the other body, `distance` how far that lies from the query centre, and `normal` points from it back
+toward the centre, so a document separates two bodies by moving along `normal` by
 `radius - distance`. Where the centre lies inside the other body there is no surface direction to
-report, and the normal points out through the nearest **side** face, with `distance` negative: how
-far in the query has gone along that normal. Answering zero would have a document separate by a
+report, so the normal points out through the nearest **side** face, with `distance` negative: how
+far in the query has gone along that normal (answering zero would have a document separate by a
 fixed amount however deep it was, and anything moving faster than that per frame would walk through
-a step at a time.
+a step at a time).
 
 An overlap against a mesh that does not move and is not a skinned or repeated model answers for its
 triangles, so a building can be walked round, into and under; a skinned or repeated model answers
 for its bounding box, which is generous for a long thin shape held at an angle. Scattered instances
 answer overlaps only if they carry `collide` (§2.2.17), and answer no ray or pick.
 
-An overlap is answered from the state of the previous frame, so a document is responsible for not
-moving further in one step than the body it is moving. Following the nearest face out of something
-thin can eject a body through its far side; a document that knows which way it was travelling should
-retreat along that instead. The floor of a volume a body is standing inside is usually the nearest
-face of all, and answering with it says the way out is downwards, which is no use to anything that
-walks: separating vertically belongs to a downward probe, and an overlap answers laterally. A body
-that separates along the whole normal will ride up and over whatever it walks into; using only the
-horizontal part stops it instead, which is usually what is wanted, and is the document's decision.
+An overlap is answered from the state of the previous frame, so a document must not move further in
+one step than the body it is moving. Following the nearest face out of something thin can eject a
+body through its far side; a document that knows which way it was travelling should retreat along
+that. The floor of a volume a body stands inside is usually the nearest face of all, and answering
+with it says the way out is downwards, which is no use to anything that walks: separating vertically
+belongs to a downward probe, and an overlap answers laterally. A body that separates along the whole
+normal rides up and over whatever it walks into; using only the horizontal part stops it instead,
+which is usually wanted and is the document's decision.
 
 An unrestricted query answers for the nearest surface of any kind, which is rarely what a probe
-wants: a downward ground probe will otherwise report the underside of whatever the subject is
-standing beneath. Tagging the surfaces a probe should accept is how a document expresses the
-difference between the ground and the things resting on it.
+wants: a downward ground probe would report the underside of whatever the subject stands beneath.
+Tagging the surfaces a probe should accept is how a document tells the ground from the things
+resting on it.
 
 Tags cannot separate a floor from a roof, because a platform is both: something to stand on from
-above and something to walk beneath from below. A probe cast from overhead should therefore ask for
-every surface it passes rather than the nearest, by setting `limit` to zero, and the document should
-choose among the answers — the highest that is not further above the subject than it could climb.
-Nothing overhead should count while the subject is off the ground, or it will be caught on a roof
-at the top of a jump. How far above counts as climbable is the same decision as how far up a body's
-own volume begins: a body stopped by anything its shape touches cannot rise onto a step its shape is
-already resting against, so the step height and the clearance beneath the body are set against one
-another or neither works.
+above and to walk beneath from below. A probe cast from overhead should therefore ask for every
+surface it passes, by setting `limit` to zero, and choose among the answers: the highest that is not
+further above the subject than it could climb. Nothing overhead should count while the subject is
+off the ground, or it is caught on a roof at the top of a jump. How far above counts as climbable is
+the same decision as how far up a body's own volume begins: a body stopped by anything its shape
+touches cannot rise onto a step its shape already rests against, so step height and clearance
+beneath the body are set against one another or neither works.
 
 `type: "hit-test"` requires an XR session with the "hit-test" feature and ignores origin and
 direction, using the session's tracked input ray or viewer pose.
@@ -1274,12 +1255,11 @@ direction, using the session's tracked input ray or viewer pose.
 
 Many copies of a few models, read from a table.
 
-`data.table` is a list of locations of a binary file of little-endian 32 bit floats, five to a
+`data.table` is a list of locations of a binary file of little-endian 32-bit floats, five to a
 record: x, y, z, yaw about +Y and uniform scale, relative to the entity. The table is divided into
-square chunks of `data.chunk` metres (default 256). While the viewer is within `range` of a chunk,
-the chunk is drawn, and `lods` names the model for each distance band, nearest first, so that a
-forest is a few hundred triangles a tree in the distance. A chunk beyond the last range is not
-drawn at all.
+square chunks of `data.chunk` metres (default 256). While the viewer is within `range` of a chunk it
+is drawn, and `lods` names the model for each distance band, nearest first, so a distant tree in a
+forest is a few hundred triangles. A chunk beyond the last range is not drawn.
 
 **data**
 
@@ -1288,11 +1268,11 @@ drawn at all.
 | table | string \| string[] | — | Locations of the instance table |
 | sample | object | — | A table that is a rule, in place of `table`: `{ radius, spacing, seed, origin, inset, clear, scale }`. Over a disc of `radius` metres about `origin` ([x, y, z]), on a grid of `spacing` with each place moved by a random share of it, none within `inset` of the edge nor within `clear` (a half-width, a square hole in the middle), each turned at random and `scale[0]` plus up to `scale[1]` in size; the same every time, from `seed`. The grass of a floating island is a rule of this kind, not a file |
 | chunk | number | 256 | Chunk size in metres |
-| lods | object[] | — | `{ source, range, merge }` in increasing range; `source` is a list of locations as for a mesh. `merge` (a number above 1, optional): the chunks that want this level are drawn together, as one mesh for each block of `merge` x `merge` chunks, not a mesh to a chunk; for the far levels of a scatter, where a mesh to a chunk is more calls to the graphics card than the view needs. A block is made again when a chunk joins it or leaves it |
+| lods | object[] | — | `{ source, range, merge }` in increasing range; `source` is a list of locations as for a mesh. `merge` (a number above 1, optional): the chunks that want this level are drawn together, as one mesh for each block of `merge` x `merge` chunks, not a mesh to a chunk; for far levels, where a mesh to a chunk means more draw calls than the view needs. A block is made again when a chunk joins or leaves it |
 | collide | object | — | Makes the instances solid (§2.2.16, §2.2.5). A trunk, `{ radius, height, base }`, as a cylinder in metres at unit scale about each instance's origin, and optionally a `crown`, `{ radius, base, height }`, above it. Scaled with the instance. The entity must carry a tag the query selects |
-| align | number | 0 | 0 to 1: how far each instance is leaned from upright to the ground it stands on (1 so that its base lies along the slope; 0.5 half of the way). For things that are wide and flat at the foot (grass), which on a slope would pass through it. Needs ground that has a height grid under it (§2.2.16); where there is none an instance stands upright |
-| sway | object | — | Wind. `{ amount, speed, scale }`: the tops of the instances are blown about, by up to `amount` metres, at `speed` radians a second, the swell varying over the ground at `scale` radians a metre. A vertex moves in proportion to the square of its height above its instance's origin (full at half a metre and over), so the roots stay put. Done where vertices are placed, so it costs nothing per instance |
-| skin | object | — | `{ base, tile, desaturate, shade, tint, soften, blend }`: the instances are painted, whatever their models carry, with the picture `base`, laid on in the world from three directions so that it runs on from one instance into the next and into the ground, `tile` metres to the repeat (default 8), drained of `desaturate` (0.4) of its colour and multiplied by `shade` (1) and by `tint` (a colour, white: to match what lights the ground); their own relief and shine are dropped and their surface normals are turned `soften` (0.35) of the way toward straight up, so that they are lit as smoothly as the ground is; and, as the ground's own rock does, fading over `blend` metres (340) to the picture's average colour with distance, so that rocks laid over a mountain belong to it |
+| align | number | 0 | 0 to 1: how far each instance leans from upright to the ground it stands on (1: its base lies along the slope; 0.5: half way), for things wide and flat at the foot (grass) that would otherwise pass through a slope. Needs ground that has a height grid under it (§2.2.16); where there is none an instance stands upright |
+| sway | object | — | Wind. `{ amount, speed, scale }`: the tops of the instances are blown about by up to `amount` metres at `speed` radians a second, the swell varying over the ground at `scale` radians a metre. A vertex moves in proportion to the square of its height above its instance's origin (full at half a metre and over), so roots stay put. Done where vertices are placed, so it costs nothing per instance |
+| skin | object | — | `{ base, tile, desaturate, shade, tint, soften, blend }`: the instances are painted, whatever their models carry, with the picture `base`, laid on in the world from three directions so that it runs on from one instance into the next and into the ground, `tile` metres to the repeat (default 8), drained of `desaturate` (0.4) of its colour and multiplied by `shade` (1) and by `tint` (a colour, white: to match what lights the ground). Their own relief and shine are dropped, and their normals are turned `soften` (0.35) of the way toward straight up, so they are lit as smoothly as the ground. As the ground's own rock does, they fade over `blend` metres (340) to the picture's average colour with distance, so rocks laid over a mountain belong to it |
 | lit | string | — | `"up"`: the back of a surface is lit as its front is, as foliage that faces the sky whichever side is seen. Otherwise a surface seen from behind is lit as a back |
 
 A chunk is built whole when the viewer comes within range of it, so a scatter of fine, dense detail
@@ -1384,7 +1364,7 @@ declared by `data.size`; both are required in that case.
 | mipmaps | boolean | true | |
 | srgb | boolean | true | Whether to interpret samples as sRGB |
 | flip | boolean | false | Flip vertically on load |
-| cube | boolean | false | Treat as a cubemap. A location in `source` is the common prefix of six face files (`_px _py _pz _nx _ny _nz`, `.jpg`), or one file that is a cube in itself: a Radiance `.hdr` (an equirectangular panorama, the middle of which is the way a view looks at first, `-z`), or a Babylon `.env` (a prefiltered environment, of which the sharpest level is the cube). Each location in a list of sources is tried in turn, and the first that can be read is the cube. An adapter reads the formats it can and reports (`error`) those it cannot; it may keep a high-dynamic-range picture as 8-bit colour (what is brighter than the screen rolled off), and a game must not depend on the range beyond it. A cube made of a panorama has faces 512 pixels wide |
+| cube | boolean | false | Treat as a cubemap. A location in `source` is the common prefix of six face files (`_px _py _pz _nx _ny _nz`, `.jpg`), or one file that is a cube in itself: a Radiance `.hdr` (an equirectangular panorama whose middle is the way a view first looks, `-z`) or a Babylon `.env` (a prefiltered environment whose sharpest level is the cube). Each location in a list is tried in turn, and the first readable is the cube. An adapter reads the formats it can and reports (`error`) those it cannot; it may keep a high-dynamic-range picture as 8-bit colour (brighter than the screen rolled off), and a game must not depend on the range beyond. A cube made from a panorama has faces 512 pixels wide |
 | faces | string[] | — | Explicit face file names, in place of the common prefix |
 
 **state**
@@ -1425,7 +1405,7 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | gravity | vec3 | [0,-9.81,0] | Omit or set null to disable physics simulation entirely |
-| background | color \| reference | [0,0,0,1] | Pure black (`#000000`) unless the document says otherwise, in every adapter: what is behind everything, with no sky or colour given, and where a sky could not be made, is black and never an engine's own default colour. A color, or `{ "texture": <path> }` referencing a cube texture, which becomes the sky and the environment. It follows the document: a patch that names another cube texture (both loaded, neither made again) gives the world the other sky and the other light, at once. The sky is scenery and never answers a query. A background whose alpha is zero shows nothing at all, which is what an augmented session needs: the camera passthrough shows wherever the document has drawn nothing. The same document on a screen shows black |
+| background | color \| reference | [0,0,0,1] | Pure black (`#000000`) unless the document says otherwise, in every adapter: with no sky or colour given, or where a sky could not be made, what is behind everything is black, never an engine's default colour. A color, or `{ "texture": <path> }` referencing a cube texture, which becomes the sky and the environment. It follows the document: a patch that names another (already loaded) cube texture gives the world the other sky and light at once. The sky is scenery and never answers a query. A background with alpha zero shows nothing at all, which an augmented session needs (the camera passthrough shows wherever nothing is drawn); the same document on a screen shows black |
 | horizon | number | 1000 | Sky radius |
 | ambient | color | [0,0,0] | Ambient light contribution |
 | fog | object | — | `{ color, near, far }` for a linear fog, or `{ color, density }` for an exponential-squared haze. A fog colour is a display colour: it is mixed in after the gamma curve |
@@ -1435,8 +1415,8 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | substeps | integer | 1 | Physics solver substeps per step |
 | requires | string[] | [] | Required capabilities: "physics", "xr-vr", "xr-ar", "audio", "hands" |
 | physics | string | — | "character" asks for the collision support that `character` components (§2.2.5) need. A document names a capability, never an engine. Where it cannot be supplied, `character.state.available` is false, and the document should move itself as it would without it |
-| boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is where the game's shaders are (§2.1.6.1): a location of a folder, or `false` for none; by default `assets/resources/shaders/`. `fonts` are loaded before the world is made, so that text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts (and, when the world is made, for up to `warm` seconds more, 6 if it is not given, while the shaders of everything that can be drawn are built: otherwise each is built, with everything stopping for as long as it takes, the first time its surface is seen); when `start` (a string) is given, the cover does not go when the world is made: it shows a button with that text, and goes when it is clicked (a page that has not been clicked or pressed cannot play sound, and a world that began without a click would be silent), with `done` (default none) shown in place of `ready` over the button; the status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number, rounded down, such as `42%`) until the world is seen to be ready, then `ready` for good (it does not go back); when absent, the game just starts |
-| origin | reference[] | — | An entity, named as a path, that the view is measured from. Where the world is far larger than the numbers a display can hold, every entity at the top of the document is drawn at its position *minus* that entity's position, so that whatever is near the viewer is drawn precisely wherever it is. Positions in the document are unchanged, and are kept as full-precision numbers. Absent, nothing is moved |
+| boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is the location of the game's shaders folder (§2.1.6.1), or `false` for none (default `assets/resources/shaders/`). `fonts` are loaded before the world is made, so text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts; it stays up to `warm` seconds more (6 if not given) while the shaders of everything that can be drawn are built, since otherwise each is built, with everything stopping, the first time its surface is seen. When `start` (a string) is given, the cover stays after the world is made and shows a button with that text, and goes when it is clicked (a page that has not been clicked cannot play sound, and a world that began without a click would be silent); `done` (default none) is shown over the button in place of `ready`. The status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number rounded down, such as `42%`) until the world is ready, then `ready` for good. When absent, the game just starts |
+| origin | reference[] | — | An entity, named as a path, that the view is measured from. Where the world is far larger than a display's numbers can hold, every entity at the top of the document is drawn at its position *minus* that entity's, so what is near the viewer is drawn precisely wherever it is. Positions in the document are unchanged and kept at full precision. Absent, nothing is moved |
 
 A document with gravity (the default) has a physics simulation; a document with `gravity: null` has
 none.
@@ -1453,79 +1433,85 @@ none.
 What reaches beyond the picture: the network and the machine's own store, its voice, its microphone
 and camera, and the devices that are joined to it.
 
+These components work in the same way:
+
+- **Beginning.** The work (a request, a command, a connection, a capture, a recognition) begins when
+  the component first appears in the document, and again each time `revision` changes. A change to
+  any other field does nothing by itself, so a document can prepare the work over several frames and
+  start it when ready; work still under way when a new one begins is given up. `enabled: false`
+  keeps the component without starting anything, and stops work that is under way.
+- **Asynchrony.** It is begun after the frame that made it, never within it (§2.1.5.4), and the
+  document goes on running. `state.status` says where it is, and a document shall not suppose a
+  result before it says so.
+- **What a machine allows is its own.** A host may refuse the work, ask the player first, or hold it
+  to what the platform permits; a refusal is a failure with `error` `"refused"`. A machine shows the
+  player that a microphone, camera, screen or device is in use for as long as it is.
+
 #### 2.3.1 - capture
 
 The machine's own microphone, camera or screen, taken into the document. Where `socket` (§2.3.6)
-sends them to another machine, `capture` keeps them here: a document can show the player's camera on
-a surface, play the player's microphone, read how loud it is, take a picture from it, and record
-from it; and what it records is data, which the document can send over `http` (to something that
-makes the words out, say), keep in `storage` or play again.
+sends them to another machine, `capture` keeps them here: a document can show the camera on a
+surface, play the microphone, read how loud it is, take a picture, or record; and a recording is
+data, which it can send over `http` (to something that makes the words out, say), keep in `storage`
+or play again.
 
-The machine asks the player before it opens the microphone, camera or screen, and shows that it is
-in use for as long as it is. A player who says no leaves `state.status` `"failed"` with `error`
-`"denied"`.
+The machine asks the player before it opens the device. A refusal leaves `state.status` `"failed"`
+with `error` `"denied"`.
 
 **data**
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | source | string | — | `"microphone"`, `"camera"` or `"screen"` (what the machine offers). Without one, nothing is opened |
-| device | string | — | Part of the name of the device to prefer, where the machine has several; for `"camera"`, `"user"` or `"environment"` for the way it faces. The machine opens what it has where none fits |
+| device | string | — | Part of the name of the device to prefer where the machine has several; for `"camera"`, `"user"` or `"environment"` for the way it faces. If none fits, the machine opens what it has |
 | size | vec2 | [640,360] | For `"camera"` and `"screen"`: pixels asked for; the machine may give less (`state.size`) |
 | fps | number | 24 | For `"camera"` and `"screen"`: pictures a second asked for |
-| rate | number | 16000 | For `"microphone"`: samples a second asked for, which is the rate of a recording; the machine may use another and says which in `state.rate` |
-| echo | boolean | true | For `"microphone"`: take out of what is heard what the machine itself is playing, where it can (`state.echo` says whether it does) |
+| rate | number | 16000 | For `"microphone"`: samples a second asked for, which is the rate of a recording; the machine may use another (`state.rate`) |
+| echo | boolean | true | For `"microphone"`: remove what the machine itself is playing from what is heard, where it can (`state.echo`) |
 | noise | boolean | true | For `"microphone"`: suppress steady background noise, where it can |
 | limit | number | 30 | The most seconds one recording may last; it ends by itself there |
 | record | boolean \| number | — | *Consumable.* Begin recording; a number is the seconds to record before it stops of itself (up to `limit`) |
 | stop | boolean | — | *Consumable.* End the recording |
-| snapshot | boolean \| string | — | *Consumable.* For `"camera"` and `"screen"`: a picture of what is seen now, delivered to `state.snapshot` as a data URL, a PNG, or a JPEG for `"jpeg"` |
-| revision | integer | 0 | Changing it asks the machine for the device again (after a refusal, or to change `device`), and clears `snapshot` and `clip` |
-| enabled | boolean | true | False lets the device go (the machine's sign that it is in use goes with it) and keeps the component |
+| snapshot | boolean \| string | — | *Consumable.* For `"camera"` and `"screen"`: a picture of what is seen now, delivered to `state.snapshot` as a PNG data URL (`"jpeg"` for a JPEG) |
+| revision | integer | 0 | Changing it asks for the device again (after a refusal, or to change `device`) and clears `snapshot` and `clip` |
+| enabled | boolean | true | False lets the device go (and the machine's in-use sign with it) and keeps the component |
 
 **state**
 
 | Field | Type | Meaning |
 |---|---|---|
 | supported | boolean | The machine can capture this `source` |
-| status | string | `"asking"` while the player is being asked; `"live"`; `"idle"` when `enabled` is false or there is no `source`; `"failed"` (its `error` says why). Absent until the first attempt |
-| error | string | Present only when `status` is `"failed"`: `"denied"` (the player or the host did not allow it), `"nodevice"` (there is none), `"unsupported"`, `"busy"` (another program has it), or the host's own words |
+| status | string | `"asking"` while the player is asked; `"live"`; `"idle"` when `enabled` is false or there is no `source`; `"failed"` (`error` says why). Absent until the first attempt |
+| error | string | Present only when `status` is `"failed"`: `"denied"` (the player or host refused), `"nodevice"`, `"unsupported"`, `"busy"` (another program has it), or the host's own words |
 | size | vec2 | What the machine is giving, for `"camera"` and `"screen"` |
 | fps | number | The same, pictures a second |
 | rate | number | The same, for `"microphone"`: samples a second |
 | echo | boolean | Whether echo is being taken out |
-| level | number | For `"microphone"`: how loud it is now, 0 to 1 (the root mean square of the last tenth of a second, as a fraction of the loudest there can be) |
+| level | number | For `"microphone"`: how loud it is now, 0 to 1 (the root mean square of the last tenth of a second, as a fraction of the loudest possible) |
 | recording | boolean | A recording is being made |
-| clip | object | The last recording made: `{ mime, data, duration, bytes }`. `data` is base64. For `"microphone"`, `mime` is `"audio/wav"`: the sound as it was, 16-bit, one channel, at `state.rate`, to be sent on as it is. For `"camera"` and `"screen"` it is the machine's own coded video (`"video/webm"` or `"video/mp4"`), without sound. It stays until the next is made or `revision` changes |
-| snapshot | string | The last picture asked for, as a data URL. It stays as `clip` does |
-| captured | integer | How many pictures and recordings have been made since the document began. It changes with each, so that a document can tell a new one has come |
+| clip | object | The last recording: `{ mime, data, duration, bytes }`, `data` base64. For `"microphone"`, `mime` is `"audio/wav"`: 16-bit, one channel, at `state.rate`, to be sent on as it is. For `"camera"` and `"screen"` it is the machine's own coded video (`"video/webm"` or `"video/mp4"`), without sound. It stays until the next recording or a change of `revision` |
+| snapshot | string | The last picture asked for, as a data URL; it stays as `clip` does |
+| captured | integer | How many pictures and recordings have been made since the document began; it changes with each, so a document can tell a new one has come |
 
-**As a location.** The location of what a capture takes in is `stream:` followed by the path of the
-entity that has the capture (`stream:player.eyes`; there is no `#` and no name, as there is for what
-`socket` receives). It is a location of a sound or a picture wherever a component takes one: an
-`audio` whose `source` it is plays the microphone (from its entity, if it is `spatial`), a `texture`
-shows the camera or the screen, and a `socket` stream can send it (§2.3.6, `source`).
+**As a location.** What a capture takes in is `stream:` followed by the path of the entity that has
+the capture (`stream:player.eyes`; no `#` and no name, unlike what a `socket` receives). It is a
+location of a sound or a picture wherever a component takes one: an `audio` with it as `source`
+plays the microphone (from its entity, if `spatial`), a `texture` shows the camera or screen, and a
+`socket` stream can send it (§2.3.6, `source`).
 
 #### 2.3.2 - command
 
-A command run on the machine, and what it printed. It is only offered where the game runs as a
-program on a desktop (the host is not a web page): a browser cannot run commands, and where there is
-no way to run one, `state.available` is false and the command *fails* (`status` `"failed"`, `error`
-`"unavailable"`) without anything having been run.
+A command run on the machine, and what it printed. It is offered only where the game runs as a
+program on a desktop; where it cannot be run (a browser), `state.available` is false and the command
+fails (`status` `"failed"`, `error` `"unavailable"`) with nothing run.
 
-It is made once, when the component first appears in the document, and again each time `revision`
-changes; a change to any other field does nothing by itself, and a command that is still running
-when a new one is made is stopped (ended as the host ends a process; what it had printed is lost)
-before the new one begins.
+A command still running when a new one is made is stopped (as the host ends a process; what it had
+printed is lost) before the new one begins.
 
-The command is *asynchronous*. It is begun after the frame that made it, never within it (§2.1.5.4),
-the document goes on running while it works, and `state.status` says where it is: `"pending"` from
-the frame after it was made until it has ended, then `"complete"` or `"failed"`. A document shall
-not suppose output before `status` is `"complete"`. While it is pending `result` is absent, and the
-result of an earlier command is removed on the frame a new one is made. A command that ran and ended
-with a non-zero exit code *completed*: its `code` says so. `"failed"` is only for a command that
-could not be run to an end (it was not found, the host or the player refused it, it was given up
-after `timeout`).
+While it is `"pending"`, `result` is absent, and an earlier command's result is removed on the frame
+a new one is made. A command that ran and exited with a non-zero code *completed*: `code` says so.
+`"failed"` is only for a command that could not be run to an end (not found, refused by the host or
+player, given up after `timeout`).
 
 **data**
 
@@ -1536,7 +1522,7 @@ after `timeout`).
 | cwd | string | — | The directory to run it in. The game's own folder if absent |
 | env | object | {} | Variables (names to strings) added to the machine's, for this command only |
 | stdin | string | — | Text given to the command's input, which is then closed. If absent, its input is closed at once |
-| timeout | number | 60 | Seconds it may run. After that it is stopped and the command has failed with `error` `"timeout"`; `0` is no limit |
+| timeout | number | 60 | Seconds it may run; after that it is stopped and has failed with `error` `"timeout"`. `0` is no limit |
 | encoding | string | "text" | `"text"` (what it prints is read as UTF-8) or `"base64"` (for output that is not text) |
 | revision | integer | 0 | Changing it runs the command again |
 | enabled | boolean | true | False keeps the component without running it; one that is running is stopped |
@@ -1546,7 +1532,7 @@ after `timeout`).
 | Field | Type | Meaning |
 |---|---|---|
 | available | boolean | The machine lets a document run commands (false in a browser) |
-| status | string | `"pending"` while it is made and has not ended; `"complete"` when it ended by itself, whatever it exited with; `"failed"` when it could not be run to an end. Absent until the command is first made (`enabled` false, or no `command`) |
+| status | string | `"pending"` while it has been made and not ended; `"complete"` when it ended by itself, whatever it exited with; `"failed"` when it could not be run to an end. Absent until first made (`enabled` false, or no `command`) |
 | revision | integer | The revision the state is of |
 | result | object | Present only when `status` is `"complete"`: `{ stdout, stderr, code, signal }` (below) |
 | error | string | Present only when `status` is `"failed"`: `"unavailable"`, `"refused"` (the host or the player did not allow it), `"not found"`, `"timeout"`, `"invalid"`, or the host's own words |
@@ -1563,35 +1549,25 @@ after `timeout`).
 | truncated | boolean | `true` when the host cut what it printed for being very long. Absent otherwise |
 
 The output is held in full when the command has ended; a host may cut what is very long (more than a
-few megabytes), and when it does, says so by `truncated: true` in `result`. A command is run with
-the authority of the player who is playing, and a document that runs one is running code on that
-person's machine: a host shall run a command only from a game the player has chosen to open from
-their own machine or has allowed to, and may ask before each command, or before the first. A
-document shall not build a command from text it did not write (a name the player typed, a line from
-the network) without making it safe for the shell, or it shall give `args` and no shell. A refusal
-is a failed command with `error` `"refused"`; nothing is run.
+few megabytes) and says so with `truncated: true`. A command runs with the authority of the player,
+and a document that runs one is running code on that person's machine: a host shall run a command
+only from a game the player has chosen to open from their own machine or has allowed to, and may ask
+before each command or before the first. A document shall not build a command from text it did not
+write (a name the player typed, a line from the network) without making it safe for the shell, or
+shall give `args` and no shell. A refusal is a failed command with `error` `"refused"`; nothing is
+run.
 
 #### 2.3.3 - http
 
-A request to the network, and what came back. It is made once, when the component first appears in
-the document (a component that is switched off with `enabled: false` is not there until it is
-switched on), and again each time `revision` changes; a change to any other field does nothing by
-itself, so that a document can prepare a request over several frames and send it when it is ready. A
-new request is made from the data as it is then, and a request that is still waiting is abandoned
-for it (its answer, if it comes, is thrown away).
+A request to the network, and what came back. A new request is made from the data as it is then, and
+one still waiting is abandoned for it (its answer, if it comes, is thrown away). While pending (and
+before the runtime has seen the component) `response` is absent, and an earlier response is removed
+on the frame a new request is made.
 
-The request is *asynchronous*. It is answered after the frame that made it, never within it
-(§2.1.5.4), and the document goes on running while it waits. `state.status` says where it is:
-`"pending"` from the frame after the request is made until it is answered, and then `"complete"` or
-`"failed"`. A document shall not suppose a response present before `status` is `"complete"`. While
-it is pending (and when the component has not yet been seen by the runtime) `response` is absent,
-and the response of an earlier request is removed on the frame a new one is made.
-
-Every part of the request is the document's to say: where it goes, by what method, with what headers
-and with what body. The response comes back whole: its address, its status, its headers and its
-body. An answer of any HTTP status (404, 500) is a completed request, and its `status` is that
-number: `"failed"` is only for a request that got no answer at all (no network, a refusal by the
-host, a timeout, an address that cannot be read).
+Every part of the request is the document's to say: where it goes, the method, the headers and the
+body. The response comes back whole. An answer of any HTTP status (404, 500) is a completed request,
+with that number as `status`; `"failed"` is only for a request that got no answer (no network, a
+refusal by the host, a timeout, an unreadable address).
 
 **data**
 
@@ -1629,34 +1605,30 @@ host, a timeout, an address that cannot be read).
 | headers | object | The response's headers, names in lower case to values (strings). A header that was sent more than once is joined with `", "`. A header the host hides from a document (a browser hides those a cross-origin server does not expose) is not here |
 | body | string | The body, read as `responseEncoding` says. Empty for a `"HEAD"` request |
 
-What a machine allows is its own: a page in a browser is held to what the page's origin and the
-server's cross-origin rules (CORS) permit, and a refusal is a failed request with `error`
-`"refused"` or `"network"` as the host reports it. A host may ask the player before a document
-reaches an address it was not loaded from. A document shall not suppose that it can read an address
-that its own origin could not.
+What a machine allows is its own: a page is held to what its origin and the server's cross-origin
+rules (CORS) permit, and a refusal is a failed request with `error` `"refused"` or `"network"` as
+the host reports it. A host may ask the player before a document reaches an address it was not
+loaded from. A document shall not suppose it can read an address its own origin could not.
 
 #### 2.3.4 - listen
 
 The player's speech, as text. The machine listens through the microphone and, each time the player
-has said something and it is understood, puts the words in `state.transcript`, so that a document
-can answer: speech, said back by `speech` (§2.3.7), by an `audio` (§2.2.2) or by a person on the
-network (§2.3.3), is what turns this into a conversation. How the words are made out, in which
-languages and how well, belongs to the machine the game runs on, as the voices of `speech` do; a
-game written for it shall not suppose that what it hears is right, nor that it is heard at all
-(`state.supported`).
+has said something it understands, puts the words in `state.transcript`, so a document can answer:
+speech said back by `speech` (§2.3.7), an `audio` (§2.2.2) or a person on the network (§2.3.3) turns
+this into a conversation. How the words are made out, in which languages and how well, is the
+machine's, as the voices of `speech` are; a game shall not suppose that what it hears is right, or
+that it is heard at all (`state.supported`).
 
-The machine asks the player before it listens, and shows that the microphone is in use for as long
-as it is. Where the words are made out, on the machine or by a service that the machine sends the
-sound to, is the machine's; a machine where `state.supported` is false has no recognition, and a
-game for more than one kind of machine gives the player another way to say it, as it does for any
-input a machine lacks.
+The machine asks the player before it listens and shows that the microphone is in use. Where the
+words are made out, on the machine or by a service the sound is sent to, is the machine's. A machine
+where `state.supported` is false has no recognition, and a game for more than one kind of machine
+gives the player another way to say it, as for any input a machine lacks.
 
-**What it hears of itself.** The microphone hears what the machine plays, and a document that has
-voices of its own would take them for the player. The document keeps its own voice out: it sets
-`mute` while anything of its own is being said (`speech.state.speaking`, `audio.state.playing`) and
-for a moment after, and a document that is careful too throws away what it hears that is only what
-it has said. A machine may do more (cancel the echo, tell the voices apart) but a document shall not
-suppose that it does.
+**What it hears of itself.** The microphone hears what the machine plays, so a document with voices
+of its own would take them for the player. It keeps its own voice out by setting `mute` while
+anything of its own is being said (`speech.state.speaking`, `audio.state.playing`) and for a moment
+after, and may also throw away what it hears that is only what it has said. A machine may do more
+(cancel the echo, tell the voices apart), but a document shall not suppose it does.
 
 **data**
 
@@ -1664,7 +1636,7 @@ suppose that it does.
 |---|---|---|---|
 | lang | string | "en" | The language that is listened for (a language prefix, as `speech.lang` is: "en", "de", "en-GB") |
 | interim | boolean | false | Also put what is being said, before it is finished, in `state.partial` |
-| mute | boolean | false | True stops listening (the machine lets the microphone go, and what was being said and not yet understood is thrown away); false begins again. Neither is instant: a machine may take a moment to start |
+| mute | boolean | false | True stops listening (the machine lets the microphone go, and what was being said and not yet understood is thrown away); false begins again. Neither is instant |
 | enabled | boolean | true | False is as `mute`, and keeps the component without asking for the microphone at all |
 
 **state**
@@ -1683,33 +1655,30 @@ suppose that it does.
 
 #### 2.3.5 - serial
 
-A standing connection to a device that is joined to the machine, as `socket` (§2.3.6) is to another
-machine: a serial port, a Bluetooth device, a USB device, a HID device or a MIDI port. Messages go
-both ways as they are ready, and the document reads and writes them through data and state, with no
-callback and no event. A microphone or a camera is not this, it is `capture`; a gamepad is one of
-the controllers (§2.2.7). What differs from one kind of device to another is what a message is
-addressed to and how the device is opened, and `transport` says which kind it is.
+A standing connection to a device joined to the machine, as `socket` (§2.3.6) is to another machine:
+a serial port, Bluetooth device, USB device, HID device or MIDI port. Messages go both ways as they
+are ready, read and written through data and state, with no callback and no event. A microphone or
+camera is `capture`, and a gamepad one of the controllers (§2.2.7). Kinds of device differ in what a
+message is addressed to and how the device is opened; `transport` says which kind.
 
-The player chooses the device. When the connection is begun the machine shows the player a list of
-the devices that fit `filter` and the player picks one, or declines; a document cannot name a device
-and have it opened unasked. The machine shows that a device is in use for as long as it is, and asks
-when the player has acted (a request made before that waits for it). A machine may keep a choice and
-not ask again; a program may be allowed to open what `filter` names without asking.
+The player chooses the device. When the connection is begun the machine shows a list of the devices
+that fit `filter`, and the player picks one or declines; a document cannot name a device and have it
+opened unasked. The machine asks when the player has acted (a request made before that waits for
+it). A machine may keep a choice and not ask again, and a program may be allowed to open what
+`filter` names without asking.
 
-**Opening.** The connection is begun when the component first appears in the document, and again
-each time `revision` changes (the old one is closed first), asynchronously and in the way of §2.3.3:
-after the frame that made it, never within it. Messages go out through `outbox`, with `id`s that
-grow, and come in through `state.inbox`, acknowledged by `ack`, exactly as under §2.3.6 (`outbox`,
-`packs`, `ack`, `inboxLimit`, `receive` and `reconnect` mean what they mean there, and so do the
-kinds `"text"`, `"json"`, `"binary"` and `"packed"`; a reconnect opens the device that was chosen,
-without asking again where the machine can).
+**Opening.** The connection is begun as under §2.3.6 (the old one is closed first when `revision`
+changes). Messages go out through `outbox` and come in through `state.inbox`, acknowledged by `ack`,
+exactly as there: `outbox`, `packs`, `ack`, `inboxLimit`, `receive`, `reconnect` and the kinds
+`"text"`, `"json"`, `"binary"` and `"packed"` mean what they mean there. A reconnect opens the
+device that was chosen, without asking again where the machine can.
 
 **data**
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | transport | string | "serial" | `"serial"` (a serial port: a cable, a USB adapter, a Bluetooth serial profile), `"bluetooth"` (Bluetooth Low Energy: services and characteristics), `"usb"`, `"hid"` (human interface devices: reports) or `"midi"` (MIDI ports) |
-| filter | object[] | [] | What the list the player chooses from is made of: a device that fits any one of them is in it, and with none every device of the kind is. Each, by `transport`: `"serial"` `{ usbVendorId, usbProductId }`; `"bluetooth"` `{ name, namePrefix, services }` (`services` are UUIDs, 16-bit numbers or the standard names, such as `"battery_service"`); `"usb"` `{ vendorId, productId, classCode }`; `"hid"` `{ vendorId, productId, usagePage, usage }`; `"midi"` `{ name }` (part of a port's name) |
+| filter | object[] | [] | Which devices the player is offered: one that fits any entry is in the list, and with none every device of the kind is. Each entry, by `transport`: `"serial"` `{ usbVendorId, usbProductId }`; `"bluetooth"` `{ name, namePrefix, services }` (`services` are UUIDs, 16-bit numbers or standard names, such as `"battery_service"`); `"usb"` `{ vendorId, productId, classCode }`; `"hid"` `{ vendorId, productId, usagePage, usage }`; `"midi"` `{ name }` (part of a port's name) |
 | options | object | {} | How it is opened, by `transport`: `"serial"` `{ baudRate (9600), dataBits (8), stopBits (1), parity ("none", "even", "odd"), flowControl ("none", "hardware") }`; `"bluetooth"` `{ optional }` (UUIDs of services the document uses that are not in `filter`; a machine allows only the services named in one or the other); `"usb"` `{ configuration (1), interface (0), in, out }` (the numbers of the endpoints read and written); `"midi"` `{ sysex (false) }` |
 | subscribe | object[] | [] | For `"bluetooth"`: the characteristics to be told of when they change, `{ service, characteristic }`; each change is a message in `inbox` |
 | framing | string | "none" | For `"serial"`, which has no messages of its own: `"none"` (what arrives is delivered as it arrives, as `"binary"`) or `"line"` (text, each ended by a line feed; a `"text"` message sent has one added) |
@@ -1725,9 +1694,9 @@ in `options.out` when absent); `"hid"` `"report:n"` (an output report, `n` its i
 that has none) or `"feature:n"`; `"serial"` and `"midi"` need none. A MIDI message is `"binary"`:
 the bytes of one message (a note on is three).
 
-An `inbox` entry is `{ seq, kind, data, at, from }`, as for `socket`, and `from` says where it came
+An `inbox` entry is `{ seq, kind, data, at, from }`, as for `socket`; `from` says where it came
 from: `"service/characteristic"` for `"bluetooth"`, `"endpoint:n"` for `"usb"`, `"report:n"` for
-`"hid"`; `"serial"` and `"midi"` have none. A MIDI input is one message to an entry; a serial one,
+`"hid"`, none for `"serial"` and `"midi"`. A MIDI input is one message to an entry; a serial one,
 with `framing` `"none"`, is whatever arrived together.
 
 **state**
@@ -1738,72 +1707,68 @@ with `framing` `"none"`, is whatever arrived together.
 | status | string | `"choosing"` while the player is picking a device; `"connecting"`; `"open"`; `"closed"` when a connection that had opened has ended; `"failed"` (its `error` says why); `"waiting"` between a failure or a close and the next try of `reconnect`. Absent until the first attempt (`enabled` false) |
 | revision | integer | The revision the state is of |
 | error | string | Present only when `status` is `"failed"` or a close was not clean: `"unavailable"` (the machine cannot open this `transport`), `"refused"` (the player declined, or the host did not allow it), `"nodevice"` (none fits `filter`), `"busy"` (another program has the device), `"lost"` (the device went away: unplugged, out of range), `"invalid"` (the data does not make a connection), or the host's own words |
-| device | object | The one chosen: `{ name, id }`; `id` is the machine's own name for it, which it keeps the same from one visit to the next where it can |
+| device | object | The one chosen: `{ name, id }`; `id` is the machine's own name for it, kept the same between visits where it can |
 | services | string[] | For `"bluetooth"`: the services the device was found to have, of those the document may use |
 | attempts | integer | Tries made since the connection was last `"open"` |
 | sent, refused, inbox, dropped, queued | | As for `socket` (§2.3.6) |
 
-**What a machine allows is its own.** A page can reach a serial port, a Bluetooth device, a USB or
-HID device or a MIDI port only where its browser offers that (not every browser offers each), only
-from a page that is served securely, and only for the device the player chooses; `state.available`
-is false elsewhere, and a game that needs a device says so and gives the player another way, as it
-does for any input a machine lacks. A program may be allowed more. Whatever comes in from a device
-is as safe as the device is.
+**What a machine allows is its own.** A page can reach these only where its browser offers them (not
+every browser offers each), only from a securely served page, and only for the device the player
+chooses; `state.available` is false elsewhere, and a game that needs a device says so and offers
+another way, as for any input a machine lacks. A program may be allowed more. What comes in from a
+device is as safe as the device is.
 
 #### 2.3.6 - socket
 
 A standing connection to another machine, over which messages go both ways as they are ready, and
-over which sound and pictures may be sent and received as well. Where `http` (§2.3.3) is a question
-and its answer, a socket stays open: a game's own messages (positions, chat, events) and a live
-voice or video are all on the one connection, and the document reads and writes them through data
-and state like everything else, with no callback and no event.
+sound and pictures may be sent and received too. Where `http` (§2.3.3) is a question and its answer,
+a socket stays open: a game's messages (positions, chat, events) and live voice or video share the
+one connection, and the document reads and writes them through data and state, with no callback and
+no event.
 
-It works the same where the game runs in a page and where it runs as a program. What differs is only
-which `transport` the machine can offer (`state.available`), and a document that asks for one that
-it cannot is told so, and not left waiting.
+It works the same in a page and in a program; what differs is which `transport` the machine can
+offer (`state.available`). A document that asks for one it cannot is told so, not left waiting.
 
-**Opening.** The connection is begun when the component first appears in the document, and again
-each time `revision` changes (the old connection is closed first, with code 1000). A change to any
-other field does not reconnect. It is asynchronous in the way of §2.3.3: it is begun after the frame
-that made it, never within it, and `state.status` says where it is.
+**Opening.** The connection is begun when the component first appears, and again each time
+`revision` changes (the old one is closed first, with code 1000); no other field reconnects. It is
+asynchronous as in §2.3.3: begun after the frame that made it, never within it, with `state.status`
+saying where it is.
 
 **Messages go out through `outbox`.** A script cannot call anything, so it puts what it wants sent
-in `outbox`, a list of messages each with an `id`; the runtime sends those whose `id` is greater
-than `state.sent`, in order of `id`, the frame after they appear, and sets `state.sent` to the
-greatest it has handed to the connection. A message is not removed by the runtime (the authority
-rule, §2.1.1.2): the document takes sent ones out when it likes, and one that is still there is not
-sent twice. Messages that are put there while the connection is not `"open"` wait, and go when it
-opens (and a document that does not want old ones sent after a reconnect takes them out). `id`s only
-ever grow: a message whose `id` is not greater than the one before it in the list is not sent and is
-counted in `state.refused`.
+in `outbox`, a list of messages each with an `id`. The frame after they appear, the runtime sends
+those with an `id` greater than `state.sent`, in `id` order, and sets `state.sent` to the greatest
+handed over. It never removes a message (the authority rule, §2.1.1.2): the document removes sent
+ones when it likes, and none is sent twice. Messages put there while the connection is not `"open"`
+wait and go when it opens (a document that does not want old ones sent after a reconnect removes
+them). `id`s only grow: a message whose `id` is not greater than the one before it is not sent and
+is counted in `state.refused`.
 
-**Messages come in through `state.inbox`.** Each that arrives is added to the end of `state.inbox`
-with a `seq` that grows by one from 1 for the life of the component (it does not start again on a
-reconnect). The document says what it has dealt with by writing `ack`, the greatest `seq` it has
-read; the runtime drops everything up to it, the frame after. So a script reads `inbox`, acts on
-every entry with `seq` greater than the `ack` it last wrote, and writes the new `ack`. Entries that
-are not acknowledged stay, up to `inboxLimit`; past that the oldest are dropped, and `state.dropped`
-counts them, so a document that stops reading loses messages and not memory.
+**Messages come in through `state.inbox`.** Each arrival is added to the end with a `seq` that grows
+by one from 1 for the life of the component (a reconnect does not restart it). The document writes
+`ack`, the greatest `seq` it has read, and the runtime drops everything up to it the frame after: a
+script acts on every entry with `seq` greater than the `ack` it last wrote, then writes the new one.
+Unacknowledged entries stay up to `inboxLimit`; past that the oldest are dropped and counted in
+`state.dropped`, so a document that stops reading loses messages, not memory.
 
 **data**
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| url | string | — | Where to connect. For `"websocket"` and `"peer"`: `ws://` or `wss://` (or `http(s)://`, read as the same). For `"tcp"` and `"udp"`: `tcp://host:port` or `udp://host:port`. Without one, nothing is opened |
-| transport | string | "websocket" | `"websocket"` (every machine); `"tcp"`, `"udp"` (only where the game is a program; see `state.available`); `"peer"` (a direct connection between players, made by the means below) |
-| protocols | string[] | — | Sub-protocols asked for, in order of preference (a WebSocket's). The one the other end chose is in `state.protocol` |
-| headers | object | {} | Header names to values sent when the connection is made, where the transport has them (a native WebSocket does; a page's does not, and these are named in `state.ignored`) |
-| framing | string | "length" | For `"tcp"` only, which has no messages of its own: `"length"` (each is sent behind four bytes, big-endian, of how long it is), `"line"` (text, each ended by a line feed) or `"none"` (what arrives is delivered as it arrives, in pieces, and what is sent is sent as it is) |
-| outbox | object[] | [] | Messages to send (above): `{ id, kind, data, delivery, key, ttl, pack }`. `kind` is `"text"` (`data` is the text, sent as UTF-8), `"json"` (`data` is any value, sent as its JSON text), `"binary"` (`data` is base64 of the bytes) or `"packed"` (`data` is a list of values, `pack` names how they are laid out: see *Compact messages*). `delivery`, `key` and `ttl` are explained under *Delivery*; `delivery` defaults to `"reliable"` |
+| url | string | — | Where to connect. `"websocket"` and `"peer"`: `ws://` or `wss://` (`http(s)://` is read as the same). `"tcp"` and `"udp"`: `tcp://host:port` or `udp://host:port`. Without one, nothing is opened |
+| transport | string | "websocket" | `"websocket"` (every machine); `"tcp"`, `"udp"` (only where the game is a program; see `state.available`); `"peer"` (a direct connection between players, below) |
+| protocols | string[] | — | Sub-protocols asked for, in order of preference. The one the other end chose is in `state.protocol` |
+| headers | object | {} | Header names to values sent when connecting, where the transport has them (a native WebSocket does; a page's does not, and those are named in `state.ignored`) |
+| framing | string | "length" | For `"tcp"` only, which has no messages of its own: `"length"` (each is sent behind four bytes, big-endian, of its length), `"line"` (text, each ended by a line feed) or `"none"` (what arrives is delivered as it arrives, in pieces; what is sent is sent as it is) |
+| outbox | object[] | [] | Messages to send: `{ id, kind, data, delivery, key, ttl, pack }`. `kind` is `"text"` (`data` is the text, sent as UTF-8), `"json"` (`data` is any value, sent as JSON text), `"binary"` (`data` is base64) or `"packed"` (`data` is a list of values and `pack` names their layout; see *Compact messages*). `delivery` (default `"reliable"`), `key` and `ttl` are under *Delivery* |
 | packs | object | {} | Layouts for compact messages, by name: `{ name: { tag, format } }` (see *Compact messages*) |
 | ack | integer | 0 | The greatest `seq` of `state.inbox` that the document has read (above) |
 | inboxLimit | integer | 256 | The most unacknowledged messages kept |
-| reconnect | object | — | `{ delay, backoff, max }`: when the connection ends or fails to open, try again after `delay` seconds (default 1), each time `backoff` times as long as the time before (default 2, up to 30 seconds), at most `max` times (0 or absent, no limit). Absent: do not reconnect |
-| heartbeat | number | 0 | Seconds between pings, if above zero (the connection's own ping where it has one, else a message of the runtime's own that the other end need not understand: an empty text message); the time a round trip took is in `state.latency`. A connection that answers nothing for three beats is closed (code 4000) |
+| reconnect | object | — | `{ delay, backoff, max }`: when the connection ends or fails to open, retry after `delay` seconds (default 1), each wait `backoff` times the last (default 2, up to 30 seconds), at most `max` times (0 or absent: no limit). Absent: do not reconnect |
+| heartbeat | number | 0 | Seconds between pings, if above zero (the connection's own ping where it has one, else an empty text message that the other end need not understand). The round trip is in `state.latency`. A connection that answers nothing for three beats is closed (code 4000) |
 | streams | object[] | [] | Sound and pictures sent and received over this connection (below) |
-| receive | object | {} | What to do with what arrives: `{ json }`, `json` true (the default) parses a text message that is a JSON object or list into `kind` `"json"`, and false leaves it `"text"`. A text that does not parse stays text |
+| receive | object | {} | What to do with what arrives: `{ json }`; when `json` is true (the default), a text message that is a JSON object or list becomes `kind` `"json"`, and otherwise (or if it does not parse) it stays `"text"` |
 | room | string | — | For `"peer"` only: the name of the room to join (below) |
-| ice | (string \| object)[] | [] | For `"peer"` only: the servers that help two players behind routers to reach each other: each is the address of a STUN server (`"stun:host:3478"`) or `{ urls, username, credential }` of a TURN server. With none, players on the same network and those that can be reached directly connect, and others do not |
+| ice | (string \| object)[] | [] | For `"peer"` only: servers that help players behind routers reach each other: a STUN address (`"stun:host:3478"`) or a TURN server `{ urls, username, credential }`. With none, only players on the same network or directly reachable connect |
 | revision | integer | 0 | Changing it opens the connection again |
 | enabled | boolean | true | False closes the connection (code 1000) and keeps the component |
 
@@ -1812,17 +1777,17 @@ counts them, so a document that stops reading loses messages and not memory.
 | Field | Type | Meaning |
 |---|---|---|
 | available | boolean | The machine can open this `transport` |
-| status | string | `"connecting"` from the frame after the connection is begun; `"open"`; `"closing"`; `"closed"` when a connection that had opened has ended (its `code` and `reason` say how); `"failed"` when one could not be opened (its `error` says why); `"waiting"` between a failure or a close and the next try of `reconnect`. Absent until the first attempt (`enabled` false, or no `url`) |
+| status | string | `"connecting"` from the frame after the connection is begun; `"open"`; `"closing"`; `"closed"` when an opened connection has ended (`code` and `reason` say how); `"failed"` when one could not be opened (`error` says why); `"waiting"` between a failure or close and the next `reconnect` try. Absent until the first attempt (`enabled` false, or no `url`) |
 | revision | integer | The revision the state is of |
-| error | string | Present only when `status` is `"failed"` or a close was not clean: `"unavailable"` (the machine cannot open this transport), `"refused"` (the host or the player did not allow it, or the other end did), `"network"`, `"timeout"`, `"invalid"` (the data does not make a connection), or the host's own words |
-| code, reason | integer, string | How a connection that ended did so (a WebSocket's close code and reason; for others 1000 for an end by either side's choice, 1006 for one that was lost) |
+| error | string | Present only when `status` is `"failed"` or a close was not clean: `"unavailable"` (the machine cannot open this transport), `"refused"` (the host, the player or the other end did not allow it), `"network"`, `"timeout"`, `"invalid"` (the data does not make a connection), or the host's own words |
+| code, reason | integer, string | How an ended connection ended (a WebSocket's close code and reason; for others 1000 for an end by either side's choice, 1006 for a lost connection) |
 | protocol | string | The sub-protocol agreed, if there was one |
 | attempts | integer | Tries made since the last time the connection was `"open"` (0 when it is) |
 | sent | integer | The greatest `outbox` `id` handed to the connection |
 | refused | integer | Messages not sent for an `id` that did not grow |
-| inbox | object[] | Messages arrived and not acknowledged: `{ seq, kind, data, delivery, at, from, pack }`. `kind` is `"text"` (`data` is the text), `"json"` (a text that is JSON, parsed when `receive.json` is true, the default: `data` is the value), `"binary"` (`data` is base64) or `"packed"` (`data` is the list of values and `pack` is the name of the layout). `delivery` is how it came (`"reliable"` or `"unreliable"`). `at` is the time on `time.state` that it arrived. `from` is the peer's id, for `"peer"`; absent otherwise |
+| inbox | object[] | Messages arrived and not acknowledged: `{ seq, kind, data, delivery, at, from, pack }`. `kind` is `"text"`, `"json"` (parsed when `receive.json` is true; `data` is the value), `"binary"` (`data` is base64) or `"packed"` (`data` is the values, `pack` the layout name). `delivery` is how it came (`"reliable"` or `"unreliable"`), `at` the arrival time on `time.state`, `from` the peer's id for `"peer"` (absent otherwise) |
 | dropped | integer | Messages lost for want of room in `inbox` |
-| queued | integer | Bytes handed to the connection and not yet sent on by it (a document that sends faster than it goes can see it grow, and wait) |
+| queued | integer | Bytes handed to the connection and not yet sent on (a document that sends faster than it goes sees this grow, and can wait) |
 | delivery | string[] | What the connection can do: `["reliable"]`, `["unreliable"]` or `["reliable", "unreliable"]` (see *Delivery*) |
 | maxMessage | integer | The most bytes an `"unreliable"` message may be (see *Delivery*). Absent when the connection has no unreliable delivery |
 | lost | integer | Unreliable messages that were not sent: ended their `ttl` waiting, or were taken by a later one with the same `key` |
@@ -1832,13 +1797,12 @@ counts them, so a document that stops reading loses messages and not memory.
 | peers | object[] | For `"peer"`: who is in the room: `{ id, status }` where `status` is `"connecting"`, `"open"` or `"closed"` |
 | self | string | For `"peer"`: this player's own id in the room |
 
-**Delivery.** A message is *reliable* (`delivery` `"reliable"`, the default): it arrives, once, in
-the order it was sent, which is what chat, trades and the commands of a game need, and which costs
-time when the network loses something, since everything behind it waits for it. Or it is
-*unreliable* (`"unreliable"`): it is sent once and is let go if it is lost, and one sent after it
-may arrive before it; that is what a position that will be sent again in a tenth of a second needs,
-since an old one is of no use and a new one should not wait behind it. What a connection can do is
-in `state.delivery`:
+**Delivery.** A message is *reliable* (`"reliable"`, the default): it arrives once, in order, as
+chat, trades and commands need, at the cost of everything behind it waiting when the network loses
+something. Or it is *unreliable* (`"unreliable"`): sent once and let go if lost, and one sent after
+it may arrive before it, as a position that will be sent again in a tenth of a second needs, since
+an old one is of no use and a new one should not wait behind it. What a connection can do is in
+`state.delivery`:
 
 | `transport` | reliable | unreliable |
 |---|---|---|
@@ -1847,33 +1811,30 @@ in `state.delivery`:
 | `"udp"` | no | yes |
 | `"peer"` | yes (an ordered, reliable data channel) | yes (a second data channel that is unordered and does not resend) |
 
-A message is sent in the way it asks for where the connection can, and where it cannot: an
-unreliable message on a connection that has only reliable delivery is sent reliably (it is better
-late than lost, and a document that wants it lost can read `state.delivery`), and a reliable message
-on a connection that has only unreliable delivery is not sent and is counted in `state.refused`. An
-unreliable message may be no more than `state.maxMessage` bytes (1 200, so that it fits in a packet;
-a native host may allow more and says so), and a longer one is refused in the same way. Each message
-may also have:
+A message is sent as it asks where the connection can. An unreliable message on a reliable-only
+connection is sent reliably (better late than lost; a document that wants it lost can read
+`state.delivery`); a reliable message on an unreliable-only connection is not sent and is counted in
+`state.refused`. An unreliable message may be no more than `state.maxMessage` bytes (1 200, so it
+fits in a packet; a native host may allow more and says so), and a longer one is refused the same
+way. Each message may also have:
 
-- `key` (string): of the unreliable messages that are waiting to be sent, only the last of those
-  that have the same `key` is sent, and the earlier ones are counted in `state.lost`. A document
-  that sends where the player is, every frame, with `key` `"pos"`, never sends more than the
-  connection can carry, and never an old position behind a new one.
-- `ttl` (seconds): an unreliable message that has waited this long without being handed to the
-  connection is not sent, and is counted in `state.lost`. Without it, it waits as long as a reliable
-  one.
+- `key` (string): of the unreliable messages waiting to be sent, only the last with a given `key` is
+  sent, and the earlier ones are counted in `state.lost`. A document that sends the player's
+  position every frame with `key` `"pos"` never sends more than the connection can carry, and never
+  an old position behind a new one.
+- `ttl` (seconds): an unreliable message that has waited this long without being handed over is not
+  sent and is counted in `state.lost`. Without it, it waits as long as a reliable one.
 
-`id` has the meaning it had under *Messages go out through `outbox`*: an unreliable message is
-*handed over* in order of `id`, and what happens to it after that is the network's. `state.sent`
-includes it. Over `"udp"` each message is one datagram.
+`id` means what it did under *Messages go out through `outbox`*: an unreliable message is *handed
+over* in `id` order, what happens after is the network's, and `state.sent` includes it. Over `"udp"`
+each message is one datagram.
 
-**Compact messages.** A text message that is JSON is easy to write and costs a great deal of room; a
-game that sends a hundred positions a second sends them in bytes. A *pack* is a layout for a message
-of bytes, so that the document writes and reads lists of numbers and the runtime makes and reads the
-bytes. `packs` names them: `{ tag, format }`, where `tag` is an integer from 0 to 255 and is the
-first byte of every message of that layout (it is how a receiver tells which layout one is: no two
-packs of one component have the same `tag`), and `format` is a list that says what follows, all
-numbers big-endian:
+**Compact messages.** JSON text is easy to write and costs a great deal of room; a game that sends a
+hundred positions a second sends them in bytes. A *pack* is a layout for a message of bytes, so the
+document writes and reads lists of numbers and the runtime makes and reads the bytes. `packs` names
+them: `{ tag, format }`, where `tag` is an integer 0 to 255 that is the first byte of every message
+of that layout (so a receiver can tell which layout it is, and no two packs of one component share a
+`tag`), and `format` is a list saying what follows, all numbers big-endian:
 
 | Format | Is |
 |---|---|
@@ -1884,88 +1845,83 @@ numbers big-endian:
 | `"?"` | A truth, in a byte |
 | `"s"` | Text: two bytes (unsigned) of how many bytes of UTF-8, then them |
 | `"y"` | Bytes: two bytes (unsigned) of how many, then them (in `data` it is base64) |
-| a number ending in `/n` | An integer of one of the sizes above, `"h/100"`, that is divided by `n` when it is read and multiplied by it, and rounded, when it is written: a number with a fixed number of places, in less room than a float (`"h/100"` is a metre to a hundredth and a range of ±327 m) |
+| a number ending in `/n` | An integer of one of the sizes above, such as `"h/100"`, divided by `n` when read and multiplied by it, and rounded, when written: fixed decimal places in less room than a float (`"h/100"` is a metre to a hundredth, over ±327 m) |
 | a list as the *last* item | A record, itself a format, that is repeated to the end of the message: `["B", ["H", "h/100", "h/100"]]` is a byte and then as many triples as fit |
 
-A message is sent with `kind` `"packed"`, `pack` naming the layout and `data` the values, in order,
-flat (the records of a final list follow one another in `data`: `[3, 17, 120.5, -4.25, 18, 99, 7.5]`
-is a 3 and two records of three). The number of values, and each one's fitting its type (a text
-where a number goes, an integer out of range), is checked, and a message that does not fit is not
-sent and is counted in `state.refused`. A message that arrives as bytes whose first byte is the
-`tag` of a pack is delivered as `kind` `"packed"` with `pack` and `data` the values read back
-(records flat, as they were written); one that is shorter than its layout is not delivered and is
-counted in `state.dropped`. A binary message whose first byte is no tag stays `"binary"`. When
-`streams` is not empty (below) the byte that tells a stream's chunk from a document's message (`0`,
-a document's) comes first and the `tag` after it, and a pack's layout is in the bytes that follow,
-unchanged.
+A message is sent with `kind` `"packed"`, `pack` naming the layout and `data` the values in order,
+flat (the records of a final list follow one another: `[3, 17, 120.5, -4.25, 18, 99, 7.5]` is a 3
+and two records of three). The count of values, and each one's fitting its type (a text where a
+number goes, an integer out of range), is checked; a message that does not fit is not sent and is
+counted in `state.refused`. A message that arrives as bytes whose first byte is the `tag` of a pack
+is delivered as `kind` `"packed"` with `pack` and the values read back (records flat); one shorter
+than its layout is not delivered and is counted in `state.dropped`. A binary message whose first
+byte is no tag stays `"binary"`. When `streams` is not empty (below), the byte that tells a stream's
+chunk from a document's message (`0`, a document's) comes first, then the `tag`, and the pack's
+layout follows unchanged.
 
-**Sound and pictures.** A document that wants to send or receive live sound or pictures lists them
-in `streams`; each is `{ name, direction, kind, source, bitrate, size, fps, channel }`:
+**Sound and pictures.** A document that sends or receives live sound or pictures lists them in
+`streams`, each `{ name, direction, kind, source, bitrate, size, fps, channel }`:
 
 | Field | Meaning |
 |---|---|
-| name | What it is called in the document, and in the location that names it (below). Unique among the streams of one direction: a game sends a `"voice"` and receives the `"voice"` of the others |
+| name | What it is called in the document and in the location that names it (below). Unique among the streams of one direction: a game sends a `"voice"` and receives the `"voice"` of the others |
 | direction | `"send"` or `"receive"` |
 | kind | `"audio"` or `"video"` |
-| source | For `"send"`: `"microphone"`, `"camera"`, `"screen"` (what the machine offers; the player is asked first and may say no, and the machine shows that it is in use for as long as it is), or the location of a sound (`audio`, §2.2.2) or of a picture or video that the document already has, so that a game can send what it plays. Absent for `"receive"` |
+| source | For `"send"`: `"microphone"`, `"camera"` or `"screen"` (what the machine offers; the player is asked first and may refuse, and the machine shows the device is in use while it is), or the location of a sound (`audio`, §2.2.2) or of a picture or video the document already has, so a game can send what it plays. Absent for `"receive"` |
 | bitrate | Bits a second to aim for (default 32 000 for sound, 800 000 for pictures). The machine may use less |
 | size | `[width, height]` of pictures to send (default [640, 360]); the machine may send less |
 | fps | Pictures a second to send (default 24) |
-| channel | An integer 1 to 255 that tells this stream from the others on the wire (default: its place in the list, from 1). The two ends must agree on it for `"websocket"`, `"tcp"` and `"udp"`; for `"peer"` it is given by the connection's own track and is not needed |
+| channel | An integer 1 to 255 that tells this stream from the others on the wire (default: its place in the list, from 1). Both ends must agree on it for `"websocket"`, `"tcp"` and `"udp"`; for `"peer"` the connection's own track gives it and it is not needed |
 
-How a stream is coded is the machine's; a game that is to be played on more than one kind of machine
-uses only the codecs they share, which are Opus for sound and VP8 or H.264 for pictures, and a
-machine that cannot make or play one says so in `state.streams` (`status` `"unsupported"`) and does
-not guess.
+How a stream is coded is the machine's. A game for more than one kind of machine uses only the
+codecs they share, Opus for sound and VP8 or H.264 for pictures, and a machine that cannot make or
+play one says so in `state.streams` (`status` `"unsupported"`) and does not guess.
 
-*Over a plain connection* (`"websocket"`, `"tcp"` or `"udp"`) the stream is carried as binary
-messages. When `streams` is not empty, every binary message on the connection, the document's own as
-well, begins with one byte that says which kind it is: `0` is a message of the document's (the rest
-is `data`), and `1` is a chunk of a stream, and then follow one byte of `channel`, one byte of flags
-(bit 0 set: a picture that a decoder can begin from; bit 1 set: the last chunk of a frame), four
-bytes, big-endian, of milliseconds on the sender's own clock, and the coded bytes. Text messages
-carry no such byte and are never a stream's. A server that only passes messages on (a relay) needs
-to look at nothing but this first byte, and at the channel if it chooses who gets what. A chunk that
-arrives for a channel that is not listed is dropped.
+*Over a plain connection* (`"websocket"`, `"tcp"` or `"udp"`) a stream is carried as binary
+messages. When `streams` is not empty, every binary message on the connection, the document's own
+included, begins with one byte saying which it is: `0` is a document's message (the rest is `data`),
+`1` is a chunk of a stream, followed by one byte of `channel`, one byte of flags (bit 0: a picture a
+decoder can begin from; bit 1: the last chunk of a frame), four bytes, big-endian, of milliseconds
+on the sender's clock, and the coded bytes. Text messages carry no such byte and are never a
+stream's. A relay that only passes messages on needs to look at nothing but this first byte, and at
+the channel if it chooses who gets what. A chunk for a channel that is not listed is dropped.
 
-*Over `"peer"`* the machines are joined to each other directly by the means a browser calls WebRTC,
-which is what makes the delay small enough for a conversation: the sound and pictures go on tracks
-and the document's own messages go on a reliable, ordered data channel. The `url` is a *signalling*
-server, a WebSocket that passes small text messages between the players of a room so that they can
-find one another; it carries nothing else. The messages are JSON, each
-`{ "t": type, "room", "from", "to", ... }`: `"join"` (the runtime sends it when the connection
-opens; the server answers with `{ "t": "peers", "self": the player's own id, "peers": the ids of
-those already there }`, and tells the others with `"join"` and `"leave"`; a player that has just
-joined offers to each that was there, and waits for offers from those that join after), `"offer"`
-and `"answer"` (with `"sdp"`) and `"candidate"` (with `"candidate"`), each sent to one `"to"` and
-passed by the server to it with `"from"` set to the sender. A server that does this much serves any
-`"peer"` document, and the document never sees these messages. The messages the document sends with
-`outbox` go to everyone in the room (a document that means one player puts who it is for in the
-message's data); each message in `inbox` has `from`.
+*Over `"peer"`* the machines are joined directly by what a browser calls WebRTC, which keeps the
+delay small enough for a conversation: sound and pictures go on tracks and the document's messages
+on a reliable, ordered data channel. The `url` is a *signalling* server, a WebSocket that passes
+small text messages between the players of a room so they can find one another, and carries nothing
+else. The messages are JSON, each `{ "t": type, "room", "from", "to", ... }`: `"join"` (sent by the
+runtime when the connection opens; the server answers `{ "t": "peers", "self": the player's own id,
+"peers": the ids of those already there }` and tells the others with `"join"` and `"leave"`; a
+player that has just joined offers to each already there and waits for offers from those who join
+later), `"offer"` and `"answer"` (with `"sdp"`), and `"candidate"` (with `"candidate"`), each sent
+to one `"to"` and passed on by the server with `"from"` set to the sender. A server that does this
+much serves any `"peer"` document, and the document never sees these messages. The messages the
+document sends with `outbox` go to everyone in the room (a document that means one player puts who
+it is for in the message's data); each message in `inbox` has `from`.
 
-*What is received.* A received stream is not in `state` (that would be a flood), but a thing that
-can be named, and wherever a component takes a `source` that is a location of a sound or a picture,
-it may be given the location `stream:` followed by the path of the entity that has the socket, `#`,
-and the stream's name (`stream:world.voice#alice`). An `audio` whose `source` it is plays it (and,
-if `spatial`, from its entity, so that a voice comes from the one who speaks); a `texture` whose
-`source` it is shows the latest picture, and so does any material map that reads one. For `"peer"`,
-where each player may send streams of the same name, the name has `@` and the player's id after it
-(`#cam@7f3a`), and `state.streams` has one entry for each. A stream that has nothing yet is silent,
-or is the picture it was last (blank at first), and its entry's `status` says why: `"waiting"`
-(nothing has come), `"live"`, `"ended"` (the other end stopped it), `"denied"` (the player said no
-to the microphone or camera, for a `"send"`) or `"unsupported"`. `level` is how loud the sound is
-now, 0 to 1, for a voice meter or for a game that listens; `size` is the picture's width and height,
-once there is one; `bitrate` is what is actually being sent or received.
+*What is received.* A received stream is not in `state` (that would be a flood) but a thing that can
+be named: wherever a component takes a `source` that is a location of a sound or a picture, it may
+be given `stream:` followed by the path of the entity that has the socket, `#`, and the stream's
+name (`stream:world.voice#alice`). An `audio` with that `source` plays it (from its entity, if
+`spatial`, so a voice comes from the one who speaks); a `texture` with it shows the latest picture,
+and so does any material map that reads one. For `"peer"`, where each player may send streams of the
+same name, the name has `@` and the player's id after it (`#cam@7f3a`), and `state.streams` has an
+entry for each. A stream with nothing yet is silent, or the picture it last was (blank at first),
+and its entry's `status` says why: `"waiting"` (nothing has come), `"live"`, `"ended"` (the other
+end stopped it), `"denied"` (the player refused the microphone or camera, for a `"send"`) or
+`"unsupported"`. `level` is how loud the sound is now, 0 to 1, for a voice meter or a game that
+listens; `size` is the picture's width and height once there is one; `bitrate` is what is actually
+sent or received.
 
-**What a machine allows is its own.** A page is held to `ws://` and `wss://` (and a page served over
-`https` to `wss://`), to the microphone and camera only after the player agrees, and to no `"tcp"`
+**What a machine allows is its own.** A page is held to `ws://` and `wss://` (and, served over
+`https`, to `wss://`), to the microphone and camera only after the player agrees, and to no `"tcp"`
 or `"udp"`; a program may be allowed all of them, and a host may ask the player before a document
-reaches a machine it was not loaded from. Sound and pictures are only ever sent after the player has
-agreed to *that* stream, and a host shall make it plain, as long as it lasts, that the microphone,
-camera or screen is in use. Everything a document sends or is sent is as safe as the other end: a
-document shall treat what is in `inbox` as untrusted, as it would anything a stranger typed, and a
-game that lets players act on one another shall have a server decide what happens, and not the other
-players' machines.
+reaches a machine it was not loaded from. Sound and pictures are only sent after the player has
+agreed to *that* stream, and a host shall make plain, while it lasts, that the microphone, camera or
+screen is in use. Everything sent or received is as safe as the other end: a document shall treat
+`inbox` as untrusted, as it would anything a stranger typed, and a game that lets players act on one
+another shall have a server decide what happens, not the other players' machines.
 
 #### 2.3.7 - speech
 
@@ -1976,10 +1932,9 @@ Which voices exist, and how good they are, belongs to the machine the game runs 
 
 A line may have a recording: `sources` is a list of locations of one, tried in order, and the first
 that can be played is played in place of the machine's voice, which says the line only if none can
-(the file is not there, or the browser will not play it yet). A location that has failed once is not
-tried again. A game can keep its recordings as files named for the person and the number of the line
-and put the locations in `sources` when it says the line; one without a recording is said as it
-always was.
+(the file is missing, or the browser will not play it yet). A location that has failed once is not
+tried again. A game can keep its recordings as files named for the person and the line number and
+put the locations in `sources` when it says the line; a line without a recording is said as before.
 
 **data**
 
@@ -2003,11 +1958,10 @@ always was.
 
 #### 2.3.8 - storage
 
-A value kept between visits. As with speech, writing is a revision: when `revision` changes,
-`value` is stored under `key` (an empty value removes the key). The value that is held is always in
-`state.value`, so a document reads what was kept from state and need hold a written value in its
-data for no longer than it takes to write it. It is a string; what is in it is the document's
-business.
+A value kept between visits. As with speech, writing is a revision: when `revision` changes, `value`
+is stored under `key` (an empty value removes the key). The held value is always in `state.value`,
+so a document reads what was kept from state and need hold a written value in its data only as long
+as it takes to write it. It is a string; what is in it is the document's business.
 
 **data**
 
@@ -2032,15 +1986,15 @@ the core components: land, the sea, clouds, and the sky beyond (stars, a sun, pl
 
 #### 2.4.1 - clouds
 
-Clouds that are somewhere: heaps of soft puffs arranged in three dimensions, so that the viewer can
-fly round one, over it, or into it. A cloud is a flat-bottomed cluster, bigger puffs low, smaller
-high. Each puff looks like a sphere lit from the sun with its edge eaten away by noise, brighter
-toward the top of its cloud. The field is laid out around the viewer from where each cell is (so the
-sky is always the same for a given seed) and drifts with the wind as a whole; the far cells are a
-few big puffs each. A puff the viewer is in or near fades out, so passing through is a thickening of
-the air. Several fields (at different heights, with different winds and spins) may be in one world:
-they are drawn, the one after the other, in the order of how far the middle of each is from the
-viewer's height, the farthest first, and the puffs of each far to near.
+Clouds that are somewhere: heaps of soft puffs arranged in three dimensions, so the viewer can fly
+round one, over it, or into it. A cloud is a flat-bottomed cluster, bigger puffs low, smaller high.
+Each puff looks like a sphere lit from the sun with its edge eaten away by noise, brighter toward
+the top of its cloud. The field is laid out around the viewer from where each cell is (so the sky is
+always the same for a given seed) and drifts with the wind as a whole; far cells are a few big puffs
+each. A puff the viewer is in or near fades out, so passing through is a thickening of the air.
+Several fields (at different heights, with different winds and spins) may be in one world: they are
+drawn one after the other, farthest first by how far the middle of each is from the viewer's height,
+and the puffs of each far to near.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -2148,11 +2102,11 @@ viewer and is drawn behind everything.
 A landscape too large to be a mesh: a height field read from an image, drawn in chunks whose detail
 falls with the distance of the viewer.
 
-Heights, and the weights that colour the surface, stay in files, so that the document stays small
-enough to read every frame. The component's `source` is the height image, a list of locations tried
-in turn (§2.1.2.3). The entity carrying a terrain is neither rotated nor scaled. It should carry the
-tag its queries select, usually `ground`, so that scripts find the surface with a ray (§2.2.16);
-every chunk answers as the entity.
+Heights, and the weights that colour the surface, stay in files, so the document stays small enough
+to read every frame. The component's `source` is the height image, a list of locations tried in turn
+(§2.1.2.3). The entity carrying a terrain is neither rotated nor scaled, and should carry the tag
+its queries select, usually `ground`, so scripts find the surface with a ray (§2.2.16); every chunk
+answers as the entity.
 
 Samples are columns along +X and rows along -Z, as for a mesh heightmap (§2.2.12). The image is
 `resolution` samples across, where `resolution` minus one is a whole number of chunks.
@@ -2175,7 +2129,7 @@ straight down) are the rules for a terrain.
 | rockTile | number | 9 | Metres per repeat of the rock layer, which is projected along all three axes so cliffs do not stretch |
 | blend | number | 320 | Distance at which a layer has faded to its average colour |
 | grassTint | color | [1,1,1] | Multiplies the grass layer |
-| fade | vec2 | — | `[from, to]` in metres: the ground is more and more transparent from `from` away from the viewer, and is not there at `to`. The distance is that to each part of the ground, so the far side of a landscape goes before the near side. Absent, the ground is always whole. A water (§2.4.6) that is told the same distances (its `terrain.fade`) lays open sea where the ground has gone |
+| fade | vec2 | — | `[from, to]` in metres: the ground is increasingly transparent from `from` away from the viewer and gone at `to`, measured to each part of the ground, so the far side of a landscape goes before the near side. Absent, the ground is always whole. A water (§2.4.6) told the same distances (its `terrain.fade`) lays open sea where the ground has gone |
 
 Heights are exact only if the image is a plain 8-bit PNG: a height is two bytes, one step of the
 high byte is metres of ground, and a picture that has been through a browser's colour handling can
@@ -2202,12 +2156,12 @@ lies only where it is not.
 #### 2.4.6 - water
 
 The sea, seen from both sides: a surface at its entity's height, `size` across, made of a grid of
-`segments` squares (a single huge square would show its error at a shoreline). Above it the colour
-comes from the depth of water over the ground, which is read from the terrain's height image:
-`shallow` over the shoals, `deep` beyond, foam where it meets land and rolling in over the shallows,
-two or three layers of ripples drifting different ways (the finest fade with distance), the sky
-reflected as water reflects it, and a glitter of sun. From below, a bright window of sky about as
-wide as the refraction of water allows, and beyond it `under`. Both sides take the scene's fog.
+`segments` squares (one huge square would show its error at a shoreline). Above it the colour comes
+from the depth of water over the ground, read from the terrain's height image: `shallow` over the
+shoals, `deep` beyond, foam where it meets land and rolling in over the shallows, two or three
+layers of ripples drifting different ways (the finest fade with distance), the sky reflected as
+water reflects it, and a glitter of sun. From below, a bright window of sky about as wide as water's
+refraction allows, and beyond it `under`. Both sides take the scene's fog.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -2217,13 +2171,13 @@ wide as the refraction of water allows, and beyond it `under`. Both sides take t
 | layers | object | | `{ a, b }`: two tileable normal maps |
 | terrain | object | | `{ height, size, elevation, resolution, floor, center, fade }`: the height image, how wide it is, what 0 and 1 mean, its side in samples, the level of the sea floor past its edge, and the world x, z the image is centred on (default 0, 0). `fade` is `[from, to]`, the same distances as the terrain's own (§2.4.5) |
 | terrain2 | object | | A second image of the same kind (`{ height, size, elevation, resolution, center, fade }`) for a second island; the depth of water is read from whichever covers the point, and from the floor level where neither does |
-| maps | list | | Up to four more images of the same kind as `terrain2`, for as many more islands; each has its own height image, box, `fade` and, where it fades, its own sheet of open sea. A map is read whether or not the island it is of is in the scene (an island that is a part brought in when it is near, §2.1.5, has its shores in the sea from the first), so that the sea is shaded by it from the distance at which the island is fetched |
+| maps | list | | Up to four more images of the same kind as `terrain2`, for as many more islands; each has its own height image, box, `fade` and, where it fades, its own sheet of open sea. A map is read whether or not its island is in the scene (an island brought in when near, §2.1.5, has its shores in the sea from the first), so the sea is shaded by it from the distance at which the island is fetched |
 
 Where land is above the sea, the sea is not drawn: that is how an island stands out of it. Where an
-island has a `fade`, the sea takes the island's place as the island fades: over the land, and over
-the shoals and the surf round it, the sea is open sea by the time the island is gone, so that
-nothing of the island's shape is left to see through to what is behind. The distances are measured
-from the viewer to the fragment being drawn, so that the sea and the ground agree at every point.
+island has a `fade`, the sea takes the island's place as it fades: over the land, the shoals and the
+surf round it, the sea is open sea by the time the island is gone, so nothing of its shape is left
+to see through to what is behind. The distances are measured from the viewer to the fragment being
+drawn, so sea and ground agree at every point.
 
 *Shader.* Its sea is drawn by the role `ace.water` (§2.1.6), of the kind `surface`.
 
@@ -2233,8 +2187,8 @@ Conventions for putting a game together, which nothing in a document depends on.
 
 #### 2.5.1 - Folder Layout
 
-This section is a convention, **optional but encouraged**. Nothing in a document depends on it, and
-a host does not require it; but a game that keeps to it can be understood at a glance, its parts can
+This section is a convention, **optional but encouraged**. Nothing in a document depends on it and a
+host does not require it; but a game that keeps to it can be understood at a glance, its parts can
 be taken to another game, and the places a host looks in by default (the shaders, §2.1.6.1; the
 terrain's and the water's pictures when a document names none) are already the right ones. Every
 location in a document is relative to the page (§2.1.5), and so to the folder that holds the page,
@@ -2269,10 +2223,10 @@ The points of it:
 - **`content/` is the game's own, and `templates/` is not.** Nothing in `templates/` is specific to
   one game, and nothing in `content/` is meant to be taken to another.
 - **A template brings what it needs.** A template that points to a sound, a model or a picture keeps
-  the file in its own `content/resources/`, and names it by its full location from the page
-  (`assets/templates/<name>/content/resources/audio/hit.wav`), so that the template's folder can be
-  copied whole into another game's `assets/templates/` and work. A game may point to a file in a
-  template's content, and a template shall not point to a game's.
+  the file in its own `content/resources/` and names it by its full location from the page
+  (`assets/templates/<name>/content/resources/audio/hit.wav`), so its folder can be copied whole
+  into another game's `assets/templates/` and work. A game may point to a file in a template's
+  content; a template shall not point to a game's.
 - **A template's document is a package** (§2.1.5): the game names it by its location,
   `"assets/templates/<name>/template.json"`, as it would any package given as a string.
 - **Folders are free beneath `data/` and `resources/`.** The convention names the first two levels
