@@ -94,4 +94,4 @@ is the standard component protocol for ACE.
 
 #### 2.2.2 - Build Tool
 
-The ACE build tool is available via npx under the package name [telos-ace](https://www.npmjs.com/package/telos-ace).
+The ACE build tool is available via npx under the package name [telos-ace](https://github.com/Telos-Project/ACE/blob/main/Code/Utilities/App/README.md).
