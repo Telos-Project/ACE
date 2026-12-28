@@ -13,10 +13,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const plugin = path.resolve(here, "..", "..", "runtime", "unreal", "AceLiberty");
 
 export const summary = "an Unreal Engine 5 code project (with the AceLiberty plugin), built, and runnable";
-export const flags = { "engine-path": "value", drive: "value", seconds: "value", windowed: "switch", keep: "switch" };
+export const flags = { "engine-path": "value", drive: "value", seconds: "value", headless: "switch", keep: "switch" };
 export const usage = [
 	"-engine-path <UE root>   the Unreal Engine folder (default: the newest UE_5.* found, or $UE_ROOT)",
-	"-run options: -windowed, -seconds <n> (default 180; none when windowed), -keep (keep saved data), -drive <drive.json>",
+	"-run options: -headless (no window; stops after 180 seconds unless -seconds says otherwise), -seconds <n> (0: no limit), -keep (keep saved data), -drive <drive.json>",
 	"TARGET gets project/ (the Unreal project) and game/ (game.json and its files)",
 ];
 
@@ -107,7 +107,7 @@ export async function run({ target, options }) {
 	const engine = findEngine(options["engine-path"]);
 	const outDir = target;
 	const drive = options.drive || null;
-	const windowed = !!options.windowed;
+	const windowed = !options.headless;
 	const seconds = +(options.seconds || (windowed ? 0 : 180));
 	const keep = !!options.keep;
 	const proj = path.join(outDir, "project", "AceDemo.uproject");

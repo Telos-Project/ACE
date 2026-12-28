@@ -23,7 +23,7 @@ Flags start with one dash.
 Examples
   npx telos-ace babylon project/source project/build
   npx telos-ace unreal project/source/game.json project/build -engine-path "D:/UE_5.5"
-  npx telos-ace unity -run project/build -windowed
+  npx telos-ace unity -run project/build -headless -seconds 30
 `;
 
 export async function main(argv) {

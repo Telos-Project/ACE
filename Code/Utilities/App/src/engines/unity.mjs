@@ -11,10 +11,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const runtime = path.resolve(here, "..", "..", "runtime", "unity");
 
 export const summary = "a Unity project, and a Windows player built from it";
-export const flags = { editor: "value", drive: "value", seconds: "value", windowed: "switch", keep: "switch" };
+export const flags = { editor: "value", drive: "value", seconds: "value", headless: "switch", keep: "switch" };
 export const usage = [
 	"-editor <Unity.exe>   the editor to build with (default: the newest Unity 6 under the Unity Hub, or $UNITY_EDITOR)",
-	"-run options: -windowed, -seconds <n> (default 120), -keep (keep saved data), -drive <drive.json>",
+	"-run options: -headless (no window; stops after 120 seconds unless -seconds says otherwise), -seconds <n> (0: no limit), -keep (keep saved data), -drive <drive.json>",
 	"TARGET gets project/ (the Unity project) and player/ace.exe",
 ];
 
@@ -81,9 +81,9 @@ export async function run({ target, options }) {
 	const log = path.join(outDir, "run.log");
 	const store = path.join(outDir, "storage");
 	if (!options.keep) fs.rmSync(store, { recursive: true, force: true });
-	const a = ["-ace-storage", store, ...(options.windowed ? ["-screen-width", "1280", "-screen-height", "720", "-screen-fullscreen", "0"] : ["-batchmode", "-nographics"]), "-logFile", log];
+	const a = ["-ace-storage", store, ...(options.headless ? ["-batchmode", "-nographics"] : ["-screen-width", "1280", "-screen-height", "720", "-screen-fullscreen", "0"]), "-logFile", log];
 	if (options.drive) a.push("-ace-drive", path.resolve(options.drive));
-	const seconds = +(options.seconds || (options.windowed ? 0 : 120));
+	const seconds = +(options.seconds || (options.headless ? 120 : 0));
 	const p = spawn(exe, a, { stdio: "ignore" });
 	const t = seconds ? setTimeout(() => { console.log("timed out; stopping the player I started"); p.kill(); }, seconds * 1000) : null;
 	await new Promise(r => p.on("exit", r));
