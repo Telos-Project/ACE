@@ -213,12 +213,9 @@ const gather = async (document, into, options, log) => {
 
 	for(const source of sources) {
 
-		if(!/^https?:/.test(source)) {
-
-			report.push({ source, ok: false, why: "not a remote location" });
-
+		/* a file of the game's own is not fetched: it is copied into the project beside the rest (godot.mjs) */
+		if(!/^https?:/.test(source))
 			continue;
-		}
 
 		/* A Babylon .env or a Radiance .hdr is made into the six faces of a cube, named as a cube's are, in PNG: `<location>_px.png` and the rest. */
 		if(/\.(env|hdr)$/i.test(source.split("?")[0])) {

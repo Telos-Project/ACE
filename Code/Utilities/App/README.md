@@ -49,13 +49,13 @@ A game that plays in a browser. Nothing is compiled: the source folder is copied
 
 ## Godot
 
-Writes a Godot 4 project to `TARGET`. Open it in Godot 4.3 or later and press play. JavaScript scripts are translated to GDScript.
+Writes a Godot 4 project to `TARGET`. Open it in Godot 4.3 or later and press play. JavaScript scripts are translated to GDScript. The game's own files (its `assets/` folder, and any other local file the document names) are copied into the project at the same relative paths, so it stands alone; pass `-root <dir>` or `-no-assets` to read them from the source folder instead.
 
 | Flag | Meaning |
 |---|---|
 | `-name <title>` | The project name (default: the document's) |
 | `-no-assets` | Do not fetch assets; locations are left as they are |
-| `-root <dir>` | Read the game's own files from here instead of copying them |
+| `-root <dir>` | Read the game's own files from this folder instead of copying them into the project |
 | `-keep-js` | Leave JavaScript scripts as they are (they will not run without a bridge) |
 | `-timeout <ms>` | Per-asset download timeout (default 30000) |
 | `-run` flags | `-godot <executable>` (default `$GODOT`, or `godot` on the path), `-headless`, `-seconds <n>` |
