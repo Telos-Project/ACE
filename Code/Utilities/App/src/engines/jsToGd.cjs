@@ -1553,7 +1553,7 @@ class Translator {
 			case "has": return "_js_set_has(" + object + ", " + args[0] + ")";
 			case "fill": return "_js_fill(" + object + ", " + args[0] + ", " + (args[1] || "0") + ", " + (args[2] != null ? args[2] : "null") + ")";
 			case "shift": return "_js_shift(" + object + ")";
-			case "indexOf": return "_js_index_of(" + object + ", " + args[0] + ")";
+			case "indexOf": return "_js_index_of(" + object + ", " + args[0] + (args[1] != null ? ", " + args[1] : "") + ")";
 			case "includes": return "(_js_index_of(" + object + ", " + args[0] + ") >= 0)";
 			case "trim": return "str(" + object + ").strip_edges()";
 			case "padStart": return "_js_pad(" + object + ", " + args[0] + ", " + (args[1] || '" "') + ", true)";
@@ -1908,11 +1908,13 @@ func _js_shift(o):
 	return null
 
 
-func _js_index_of(o, v) -> int:
+func _js_index_of(o, v, from = 0) -> int:
+	var start = maxi(0, int(_js_n(from)))
+
 	if o is Array:
-		return o.find(v)
+		return o.find(v, start)
 	if o is String:
-		return o.find(str(v))
+		return o.find(str(v), start)
 	return -1
 
 

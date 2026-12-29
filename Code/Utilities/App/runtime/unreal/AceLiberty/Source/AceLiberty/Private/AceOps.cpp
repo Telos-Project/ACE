@@ -437,7 +437,10 @@ void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E)
 	if (Picture || Unlit) Bm = AceTexturedBase(Unlit, Blend == TEXT("blend") ? 1 : Blend == TEXT("mask") ? 2 : 0);
 	if (!Bm) { Picture = nullptr; Bm = Base(Path); }
 	if (!Bm) { if (Mat) Mat->Set(TEXT("loaded"), AceJ::B(false)); return; }
-	UMaterialInstanceDynamic* Mid = UMaterialInstanceDynamic::Create(Bm, M);
+	// the material the mesh has is kept and its parameters set again, when it is made from the same base: a new one on every change (a sprite's
+	// region changes each frame) is a new object each time
+	UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(M->GetMaterial(0));
+	if (!Picture || !Mid || Mid->Parent != Bm || Mid->GetOuter() != M) Mid = UMaterialInstanceDynamic::Create(Bm, M);   // (only for a picture: every other parameter is set below each time, the picture is what would be left over)
 	FLinearColor C = Col;
 	C.A = (float)(Col.A * Opacity);
 	if (Emis.GetMax() > 0 && !Unlit) { C.R = FMath::Min(1.f, C.R + Emis.R); C.G = FMath::Min(1.f, C.G + Emis.G); C.B = FMath::Min(1.f, C.B + Emis.B); }

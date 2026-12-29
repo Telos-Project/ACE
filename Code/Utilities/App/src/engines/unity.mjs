@@ -32,11 +32,21 @@ export function findEditor(given) {
 export function preflight(ctx) {
 	const problems = [];
 	if (process.platform !== "win32") problems.push("Unity builds are Windows only (the player is a Windows exe).");
-	if (!ctx.run) { const e = findEditor(ctx.options.editor); if (!e || !fs.existsSync(e)) problems.push("Unity editor not found" + (e ? ": " + e : "") + ". Install Unity 6, or pass -editor <Unity.exe>."); }
+	if (!ctx.run || ctx.edit) { const e = findEditor(ctx.options.editor); if (!e || !fs.existsSync(e)) problems.push("Unity editor not found" + (e ? ": " + e : "") + ". Install Unity 6, or pass -editor <Unity.exe>."); }
 	return problems;
 }
 
 const copy = (from, to) => fs.cpSync(from, to, { recursive: true, force: true });
+
+export async function edit({ target, options }) {
+	const editor = findEditor(options.editor);
+	const proj = path.join(target, "project");
+	if (!fs.existsSync(path.join(proj, "Assets"))) throw new Error("nothing built here yet: " + proj);
+	const p = spawn(editor, ["-projectPath", proj], { detached: true, stdio: "ignore" });
+	p.on("error", e => console.error("could not start the Unity editor (" + editor + "): " + e.message));
+	p.unref();
+	console.log("opening " + proj + " in the Unity editor");
+}
 
 export async function build({ source, target, options }) {
 	const plugins = await ensureDeps();

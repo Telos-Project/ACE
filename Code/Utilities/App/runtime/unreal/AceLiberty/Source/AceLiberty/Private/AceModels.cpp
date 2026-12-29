@@ -161,6 +161,8 @@ public:
 					if (Asset->BuildTransformFromNodeBackward(Nd.ParentIndex, Up)) Turn = Up.GetRotation();
 				}
 				In->SetRootTurn(Turn);
+				// the clips now carry that turn, so the turn made when the model was loaded (a guess from its extent) is let go of: both would lay it down
+				if (!Turn.IsIdentity(1e-3)) S->SetRelativeRotation(FQuat::Identity);
 			}
 			if (I.D[0]) { In->Play(Seq, Loop, Speed, R.Num(TEXT("blend"), 0)); I.D[1] = 1; }
 			else { In->Play(Seq, Loop, Speed, 0); In->Halt(); }

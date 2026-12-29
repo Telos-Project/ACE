@@ -396,14 +396,26 @@ public:
 		Q.bTraceComplex = true;
 		FCollisionShape Sh = FCollisionShape::MakeCapsule(C->GetScaledCapsuleRadius(), C->GetScaledCapsuleHalfHeight());
 		FVector Cap = C->GetComponentLocation();
-		FVector Start = Cap, Rem = Delta;
+		// The capsule starts a little above where it stands: one that rests on the ground is touching it, and a sweep that starts touching
+		// (or inside) a surface is blocked whichever way it goes, which held the character still for good once it had sunk in by a hair.
+		FVector Start = Cap + FVector(0, 0, 1), Rem = Delta;
 		bool Grounded = false;
 		FVector Normal(0, 0, 1);
+		int Pushed = 0;
 		for (int It = 0; It < 3 && !Rem.IsNearlyZero(0.01); It++)
 		{
 			FHitResult Hit;
 			bool B = Rt.GetWorld()->SweepSingleByChannel(Hit, Start, Start + Rem, FQuat::Identity, ECC_Pawn, Sh, Q);
 			if (!B) { Start += Rem; Rem = FVector::ZeroVector; break; }
+			if (Hit.bStartPenetrating && Pushed < 4)
+			{
+				// already in it: out along the way the engine gives (a triangle mesh gives no depth, so a little), then the move is tried again
+				FVector Out = Hit.Normal.IsNearlyZero() ? FVector(0, 0, 1) : Hit.Normal.GetSafeNormal();
+				Start += Out * (FMath::Max(Hit.PenetrationDepth, 0.f) + 0.5f);
+				if (Out.Z > 0.6) { Grounded = true; Normal = Out; }
+				Pushed++; It--;
+				continue;
+			}
 			Start += Rem * FMath::Max(0.f, Hit.Time - 0.001f);
 			// a hit that begins inside the surface (resting on it) has its own normal; and one with none at all, met going down, is the ground
 			FVector N = Hit.Normal; // the way the capsule is pushed out: right whichever way the surface's triangles are wound

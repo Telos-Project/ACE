@@ -240,6 +240,8 @@ var _times: Array = []
 var _clock: int = 0
 var _laps: Dictionary = {}
 var _lap_at: int = 0
+var _lap_before: Dictionary = {}
+var _spike_parts: Array = []
 
 
 ## Where the time of a frame goes, by part, for finding what is slow.
@@ -264,6 +266,20 @@ func _testing() -> void:
 	if _clock != 0:
 		_times.append((now - _clock) / 1000.0)
 
+		## where a frame that took long spent it: the parts that took the most of it
+		if _times.back() > 50.0 and _spike_parts.size() < 12:
+			var spent = {}
+
+			for part in _laps.keys():
+				var took = float(_laps[part]) - float(_lap_before.get(part, 0.0))
+
+				if took > 5.0:
+					spent[part] = snappedf(took, 0.1)
+
+			_spike_parts.append([frame, spent])
+
+		_lap_before = _laps.duplicate()
+
 	_clock = now
 
 	## `ACE_PATCH` is `file@frame,file@frame`: each put into the document at its frame
@@ -287,7 +303,10 @@ func _testing() -> void:
 
 		for each in halves[1].split(","):
 			if int(each) == frame:
-				get_viewport().get_texture().get_image().save_png(halves[0] + each + ".png")
+				var frame_picture = get_viewport().get_texture().get_image()
+
+				if frame_picture != null:
+					frame_picture.save_png(halves[0] + each + ".png")
 
 	var shot = OS.get_environment("ACE_SHOT")
 
@@ -299,7 +318,11 @@ func _testing() -> void:
 	if frame < int(parts[1]):
 		return
 
-	get_viewport().get_texture().get_image().save_png(parts[0])
+	## (with no window, as when run headless, there is no picture to save)
+	var picture = get_viewport().get_texture().get_image()
+
+	if picture != null:
+		picture.save_png(parts[0])
 
 	if OS.get_environment("ACE_DUMP") != "":
 		FileAccess.open(OS.get_environment("ACE_DUMP"), FileAccess.WRITE).store_string(JSON.stringify(data))
@@ -319,11 +342,24 @@ func _testing() -> void:
 			"max_ms": sorted[sorted.size() - 1] if sorted.size() > 0 else 0,
 			"p99_ms": sorted[int(sorted.size() * 0.99)] if sorted.size() > 0 else 0,
 			"slow_frames": sorted.filter(func(t): return t > 100.0).size(),
+			"spikes": _spikes(),
+			"spike_parts": _spike_parts,
 			"mean_ms": (_times.reduce(func(a, b): return a + b, 0.0) / maxf(1.0, _times.size())),
 			"errors": errors.slice(0, 40)
 		}, "\t"))
 
 	get_tree().quit()
+
+
+## The frames that took more than 50 ms, as [frame, ms], for finding what happens when one does.
+func _spikes() -> Array:
+	var found = []
+
+	for index in range(_times.size()):
+		if _times[index] > 50.0 and found.size() < 40:
+			found.append([index + 1, snappedf(_times[index], 0.1)])
+
+	return found
 
 
 ## Comparisons kept as methods rather than as lambdas: a lambda body is
@@ -1970,7 +2006,9 @@ func _run_scripts(phase: String) -> void:
 	for entry in ordered:
 		var current = entry["record"]
 
+		var began = Time.get_ticks_usec()
 		var outcome = _scripts.run(self, current, data)
+		_laps["script " + str(entry["id"])] = float(_laps.get("script " + str(entry["id"]), 0.0)) + (Time.get_ticks_usec() - began) / 1000.0
 
 		if outcome.get("error") != null:
 			set_state(current, {"error": outcome["error"]})

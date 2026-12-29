@@ -58,7 +58,11 @@ public:
 			USoundWaveProcedural* W = NewObject<USoundWaveProcedural>(Rt.Holder);
 			W->SetSampleRate(Rate); W->NumChannels = Ch; W->Duration = (float)Len / (Ch * 2 * Rate); W->SoundGroup = SOUNDGROUP_Default;
 			W->bLooping = false;
-			W->QueueAudio(B.GetData() + At, Len);
+			// A procedural wave is a queue that playing empties, so the sound is kept and queued again each time it is played (see Update).
+			TSharedPtr<TArray<uint8>> Pcm = MakeShared<TArray<uint8>>();
+			Pcm->Append(B.GetData() + At, Len);
+			I.Task = Pcm;
+			I.B = W;
 			UAudioComponent* A = NewObject<UAudioComponent>(Rt.Holder);
 			A->SetupAttachment(Rt.NodeOf(R.Ent));
 			A->bAutoActivate = false;
@@ -66,13 +70,28 @@ public:
 			A->RegisterComponent();
 			Rt.Keep.Add(W);
 			I.A = A;
-			I.D[5] = W->Duration;
+			I.D[5] = W->Duration; I.D[6] = Rate; I.D[7] = Ch;
 			R.Set(TEXT("loaded"), AceJ::B(true)); R.Set(TEXT("duration"), AceJ::N(W->Duration)); R.Set(TEXT("source"), AceJ::S(S)); R.State->RemoveField(TEXT("error"));
 			Apply(R, A);
 			if (R.Bool(TEXT("autoplay"), false)) I.D[0] = 1;
 			return;
 		}
 		R.Set(TEXT("error"), AceJ::S(TEXT("no source could be loaded (only WAV is read)")));
+	}
+	// The sound made ready to be played again: a procedural wave is a queue that playing empties and that does not take a reset and a refill on
+	// the same frame, so each play gets a wave of its own, made from the sound that was kept. The one it replaces is let go of.
+	static void Requeue(UAceSubsystem& Rt, FAceInst& I, UAudioComponent* A)
+	{
+		TArray<uint8>* Pcm = static_cast<TArray<uint8>*>(I.Task.Get());
+		if (!Pcm) return;
+		A->Stop();
+		USoundWaveProcedural* W = NewObject<USoundWaveProcedural>(Rt.Holder);
+		W->SetSampleRate((int32)I.D[6]); W->NumChannels = (int32)I.D[7]; W->Duration = (float)I.D[5]; W->SoundGroup = SOUNDGROUP_Default; W->bLooping = false;
+		W->QueueAudio(Pcm->GetData(), Pcm->Num());
+		A->SetSound(W);
+		if (UObject* Old = I.B.Get()) Rt.Keep.Remove(Old);
+		Rt.Keep.Add(W);
+		I.B = W;
 	}
 	void Apply(FAceRec& R, UAudioComponent* A)
 	{
@@ -97,12 +116,13 @@ public:
 		if (I.D[0] != 0)
 		{
 			I.D[0] = 0; I.D[2] = 1; I.D[3] = Rt.Elapsed; I.D[4] = I.D[1];
+			Requeue(Rt, I, A);
 			A->Play((float)I.D[1]);
 		}
 		double Dur = I.D[5], Time = I.D[2] != 0 ? I.D[4] + (Rt.Elapsed - I.D[3]) : 0;
 		bool Loop = R.Bool(TEXT("loop"), false);
 		if (I.D[2] != 0 && !Loop && Time >= Dur) { I.D[2] = 0; Time = Dur; }
-		if (I.D[2] != 0 && Loop && Dur > 0) Time = FMath::Fmod(Time, Dur);
+		if (I.D[2] != 0 && Loop && Dur > 0 && Time >= Dur) { Requeue(Rt, I, A); A->Play(0); I.D[3] = Rt.Elapsed; I.D[4] = 0; Time = 0; }
 		R.Set(TEXT("playing"), AceJ::B(I.D[2] != 0)); R.Set(TEXT("time"), AceJ::N(Time)); R.Set(TEXT("blocked"), AceJ::B(false));
 	}
 };

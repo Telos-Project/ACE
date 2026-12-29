@@ -802,6 +802,8 @@ sees where the body now is.
   entity is also tagged `moving` is carried: its shape is made as it is before the mesh's own turn
   and place, and the body is put where the mesh is, every frame, as an `obstacle` is (so a rock that
   drifts and turns is as solid where it goes as it was where it began);
+- any mesh whose entity has a `collider` (§2.2.6) that is not a trigger, as its triangles where it
+  now is: a body that has been pushed is as solid where it went as it was where it began;
 - a person (a mesh with a skeleton) as a capsule round their bounds, standing where they stand;
 - the trunks and crowns of a scatter that has `collide`, for the instances nearest;
 - anything that has an `obstacle` (§2.2.13), where it is now.

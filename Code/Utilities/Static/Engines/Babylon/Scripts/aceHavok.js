@@ -19,7 +19,8 @@
 		terrain    a heightfield, from the terrain's own height grid, while the
 		           terrain is switched on.
 		meshes     the triangles of every mesh whose entity is tagged "solid" or
-		           "ground", while it is within reach of the character. A mesh that
+		           "ground", or has a collider that is not a trigger, while it is
+		           within reach of the character (where a body has carried it to). A mesh that
 		           has a skeleton (a person) is a capsule round its bounds.
 		scatter    the trunks and crowns (`collide`) of the scatter instances within
 		           reach, a few dozen bodies handed from instance to instance.
@@ -116,6 +117,34 @@
 		}
 
 		return cache.sets.get(id);
+	};
+
+	/* Entities that say they are solid by having a collider (one that is not a trigger): solid to the character as their meshes are, and
+	   carried, as a mesh tagged `moving` is, when they have a body (a crate is where it has been pushed to). */
+	const colliding = context => {
+
+		let cache = context.meta.havokColliders;
+
+		if(cache == null || cache.frame !== context.frame) {
+
+			let all = new Set(), moved = new Set();
+
+			context.resolved.components.forEach(record => {
+
+				if(record.type === "collider" && !(record.data != null && record.data.trigger === true))
+					all.add(record.entityKey);
+			});
+
+			context.resolved.components.forEach(record => {
+
+				if(record.type === "body" && all.has(record.entityKey) && !(record.data != null && record.data.mode === "static"))
+					moved.add(record.entityKey);
+			});
+
+			cache = context.meta.havokColliders = { frame: context.frame, all, moved };
+		}
+
+		return cache;
 	};
 
 	const drop = entry => {
@@ -252,7 +281,7 @@
 				is applied) and the body is put where the mesh is, and made to follow it (see `follow`).
 			*/
 			let key = mesh.metadata != null ? mesh.metadata.aceEntity : null;
-			let carried = key != null && tagged(context, ["moving"]).has(key);
+			let carried = key != null && (tagged(context, ["moving"]).has(key) || colliding(context).moved.has(key));
 			let place = new BABYLON.Vector3(), turn = new BABYLON.Quaternion(), size = new BABYLON.Vector3(1, 1, 1);
 
 			if(carried) {
@@ -330,6 +359,7 @@
 
 		let scene = context.meta.scene;
 		let solid = tagged(context, ["solid", "ground"]);
+		let collides = colliding(context).all;
 		let terrainKeys = new Set((context.meta.terrains || []).map(entry => entry.key));
 		let started = now();
 		let wanted = [];
@@ -349,7 +379,7 @@
 			let mesh = scene.meshes[index];
 			let key = mesh.metadata != null ? mesh.metadata.aceEntity : null;
 
-			if(key == null || !solid.has(key) || terrainKeys.has(key))
+			if(key == null || !(solid.has(key) || collides.has(key)) || terrainKeys.has(key))
 				continue;
 
 			if(mesh.hasThinInstances || mesh.getClassName() === "InstancedMesh" || mesh.getTotalVertices() === 0)

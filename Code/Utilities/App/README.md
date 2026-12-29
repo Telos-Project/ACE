@@ -8,6 +8,7 @@ This utility build an ACE Liberty game (a `game.json` and the files it names) fo
 ```
 npx telos-ace ENGINE SOURCE TARGET [flags]
 npx telos-ace ENGINE -run TARGET [flags]
+npx telos-ace ENGINE -edit TARGET [flags]
 ```
 
 | Part | Meaning |
@@ -16,12 +17,14 @@ npx telos-ace ENGINE -run TARGET [flags]
 | `SOURCE` | A `game.json`, or a folder that holds one. The game's root is that folder (the file's own folder, for a file): the files the document names sit beside it |
 | `TARGET` | The folder to build into |
 | `-run` | In place of `SOURCE`: run what was built in `TARGET` instead of building |
+| `-edit` | In place of `SOURCE`: open what was built in `TARGET` in the engine's editor instead of building (not for Babylon, which builds plain files) |
 
 ```
 npx telos-ace babylon project/source project/build
 npx telos-ace unreal project/source/game.json project/build
 npx telos-ace unity project/source project/build
 npx telos-ace unity -run project/build -headless -seconds 30
+npx telos-ace unreal -edit project/build
 ```
 
 Every flag starts with one dash. A flag either takes a value (`-name Title`) or stands alone (`-force`). `telos-ace ENGINE -help` lists an engine's flags.
@@ -98,6 +101,15 @@ Makes an Unreal Engine 5 code project in `TARGET/project` with the `AceLiberty` 
 The game can be pointed elsewhere with the arguments `-ace-game=<path to game.json>` and `-ace-storage=<folder for saved data>`. To use the plugin in your own project, copy `runtime/unreal/AceLiberty` into its `Plugins` folder, enable it, and start the game with `-ace-game=...`; it also needs the engine's ProceduralMeshComponent plugin. The plugin needs QuickJS built into `Source/ThirdParty/quickjs` (`include/quickjs.h`, `lib/Win64/qjs.lib`, static, Release, `/MD`) when you do not use a build here.
 
 Audio and video: a WAV is written beside each MP3/OGG/FLAC and an MP4 beside each WebM in the built game (needs `ffmpeg`); the plugin reads the WAV and plays the MP4 through the Media Framework (the WmfMedia plugin). Pictures named by a material's `maps.base` are made into textures at run time. Particles are drawn as instanced spheres; speech is reported as not supported.
+
+## Opening a build in the engine's editor
+
+`npx telos-ace ENGINE -edit TARGET` opens what was built in `TARGET` in the engine's own editor, and leaves it open. It takes the same engine flags as a build (`-engine-path`, `-editor`, `-godot`, `-rojo`). Babylon has no editor: what it builds is plain files.
+
+- **Godot:** opens `TARGET` in the Godot editor. Press Play.
+- **Unity:** opens `TARGET/project` in the Unity editor. Press Play in any scene, including an empty one: the runtime starts itself and plays `Assets/StreamingAssets/ace/game.json`. The first open imports the project and fetches glTFast.
+- **Unreal:** opens `TARGET/project/AceDemo.uproject` in the Unreal editor. Press Play. With no `-ace-game=` argument the plugin plays `../game/game.json` (the `TARGET/game` folder a build leaves beside the project), if it is there. The editor target is built already, so it opens without a compile.
+- **Roblox:** builds `TARGET/game.rbxlx` from the Rojo project and opens it in Roblox Studio.
 
 ## Dependencies
 

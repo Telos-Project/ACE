@@ -611,7 +611,7 @@ class Translator {
 			case "push": return "_js_push(" + object + ", " + args.join(", ") + ")";
 			case "pop": return "_js_pop(" + object + ")";
 			case "shift": return "_js_shift(" + object + ")";
-			case "indexOf": return "_js_indexOf(" + object + ", " + args[0] + ")";
+			case "indexOf": return "_js_indexOf(" + object + ", " + args[0] + (args[1] != null ? ", " + args[1] : "") + ")";
 			case "includes": return "(_js_indexOf(" + object + ", " + args[0] + ") ~= nil)";
 			case "join": return "_js_join(" + object + ", " + (args[0] || '""') + ")";
 			case "slice": return "_js_slice(" + object + ", " + (args[0] || "0")
@@ -936,11 +936,16 @@ _js_shift = function(o)
 end
 
 
-_js_indexOf = function(o, v)
+_js_indexOf = function(o, v, from)
+	local start = math.max(0, math.floor(tonumber(from) or 0))
+	if typeof(o) == "string" then
+		local at = string.find(o, tostring(v), start + 1, true)
+		return at and (at - 1) or -1
+	end
 	if typeof(o) ~= "table" then
 		return nil
 	end
-	for i = 1, #o do
+	for i = start + 1, #o do
 		if o[i] == v then
 			return i - 1
 		end

@@ -36,7 +36,7 @@ export function preflight(ctx) {
 	if (process.platform !== "win32") problems.push("Unreal builds are Windows only.");
 	const e = findEngine(ctx.options["engine-path"]);
 	if (!e || !fs.existsSync(e)) problems.push("Unreal Engine not found" + (e ? ": " + e : "") + ". Install UE 5, or pass -engine-path <UE root>.");
-	if (!ctx.run && process.platform === "win32" && !fs.existsSync("C:/Program Files (x86)/Microsoft Visual Studio/2022")) problems.push("Visual Studio 2022 Build Tools (C++ toolchain) were not found; Unreal needs them to build.");
+	if (!ctx.run && !ctx.edit && process.platform === "win32" && !fs.existsSync("C:/Program Files (x86)/Microsoft Visual Studio/2022")) problems.push("Visual Studio 2022 Build Tools (C++ toolchain) were not found; Unreal needs them to build.");
 	return problems;
 }
 
@@ -101,6 +101,17 @@ export async function build({ source, target, options }) {
 	console.log(errs.slice(0, 40).join("\n"));
 	if (r.status !== 0) throw new Error("build failed (exit " + r.status + "); see " + log);
 	console.log("built " + path.join(proj, name + ".uproject"));
+}
+
+export async function edit({ target, options }) {
+	const engine = findEngine(options["engine-path"]);
+	const proj = path.join(target, "project", "AceDemo.uproject");
+	if (!fs.existsSync(proj)) throw new Error("nothing built here yet: " + proj);
+	const exe = path.join(engine, "Engine", "Binaries", "Win64", "UnrealEditor.exe");
+	const p = spawn(exe, [proj], { detached: true, stdio: "ignore" });
+	p.on("error", e => console.error("could not start the Unreal editor (" + exe + "): " + e.message));
+	p.unref();
+	console.log("opening " + proj + " in the Unreal editor (Play finds the game beside the project)");
 }
 
 export async function run({ target, options }) {

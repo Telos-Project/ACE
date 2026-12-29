@@ -48,6 +48,15 @@ export async function build({ source, target, options, log }) {
 
 const godotExe = options => options.godot || process.env.GODOT || "godot";
 
+export async function edit({ target, options }) {
+	const exe = godotExe(options);
+	if (!fs.existsSync(path.join(target, "project.godot"))) throw new Error("nothing built here yet: " + path.join(target, "project.godot"));
+	const p = spawn(exe, ["-e", "--path", target], { detached: true, stdio: "ignore" });
+	p.on("error", e => console.error("could not start Godot (" + exe + "): " + e.message + ". Pass -godot <executable> or set $GODOT."));
+	p.unref();
+	console.log("opening " + path.join(target, "project.godot") + " in the Godot editor");
+}
+
 export async function run({ target, options }) {
 	const exe = godotExe(options);
 	if (!fs.existsSync(path.join(target, "project.godot"))) throw new Error("nothing built here yet: " + path.join(target, "project.godot"));

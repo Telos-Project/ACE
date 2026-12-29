@@ -174,9 +174,13 @@ namespace Ace
 			Physics.autoSyncTransforms = false;
 		}
 
+		/// <summary>How long each frame took, in milliseconds (a drive reports how even the frame rate was).</summary>
+		public readonly List<float> FrameMs = new List<float>();
+
 		void Update()
 		{
 			if (Root == null || !Running) return;
+			if (Frame > 60) FrameMs.Add(Time.unscaledDeltaTime * 1000f);
 			Delta = Math.Min(Math.Max(Time.unscaledDeltaTime, 0.0005), 0.1);
 			Tick(Delta);
 		}

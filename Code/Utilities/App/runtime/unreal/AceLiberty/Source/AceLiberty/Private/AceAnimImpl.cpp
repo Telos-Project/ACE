@@ -25,7 +25,8 @@ void FAceAnimProxy::Update(float Dt)
 
 // A clip made for a rig whose root is also its hips: with root motion on, the engine puts the root back to its reference pose, and with it goes the
 // root's own turn (the hips here lean a few degrees, which the spine undoes), so the body leans the other way. The turn is the clip's own, in the
-// same frame as the reference pose, and is put back; the root's travel is still left out.
+// same frame as the reference pose, and is put back; the root's travel is still left out. The root's own offset (a biped's hips, raised by the nodes above
+// it) is in that frame too, so it is turned with it: left as it is, the body hangs to one side of the entity, and turns about a point that is not its own.
 static void KeepRootTurn(UAnimSequence* Seq, const FAnimExtractContext& Ctx, FPoseContext& Posed, const FQuat& Turn)
 {
 	if (!Seq || !Seq->bEnableRootMotion || Posed.Pose.GetNumBones() < 1) return;
@@ -35,6 +36,7 @@ static void KeepRootTurn(UAnimSequence* Seq, const FAnimExtractContext& Ctx, FPo
 	{ FAnimationPoseData D(Raw); Seq->GetAnimationPose(D, Ctx); }
 	Seq->bEnableRootMotion = true;
 	Posed.Pose[FCompactPoseBoneIndex(0)].SetRotation(Turn * Raw.Pose[FCompactPoseBoneIndex(0)].GetRotation());
+	Posed.Pose[FCompactPoseBoneIndex(0)].SetTranslation(Turn.RotateVector(Raw.Pose[FCompactPoseBoneIndex(0)].GetTranslation()));
 }
 
 bool FAceAnimProxy::Evaluate(FPoseContext& Output)

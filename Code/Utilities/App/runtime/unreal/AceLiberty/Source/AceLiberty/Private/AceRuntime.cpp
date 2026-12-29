@@ -19,19 +19,30 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogAce, Log, All);
 
+// The game to play: the one named on the command line (-ace-game=...), or else the game that a telos-ace build leaves beside the project
+// (../game/game.json from the project folder), so that Play in the editor works with no arguments.
+static bool AceGamePath(FString& Out)
+{
+	if (FParse::Value(FCommandLine::Get(), TEXT("-ace-game="), Out)) return true;
+	FString Beside = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), TEXT("../game/game.json"));
+	FPaths::NormalizeFilename(Beside);
+	if (FPaths::FileExists(Beside)) { Out = Beside; return true; }
+	return false;
+}
+
 bool UAceSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const { return WorldType == EWorldType::Game || WorldType == EWorldType::PIE; }
 
 bool UAceSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
 	FString G;
-	return FParse::Value(FCommandLine::Get(), TEXT("-ace-game="), G) && Super::ShouldCreateSubsystem(Outer);
+	return AceGamePath(G) && Super::ShouldCreateSubsystem(Outer);
 }
 
 void UAceSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
 	FString G;
-	FParse::Value(FCommandLine::Get(), TEXT("-ace-game="), G);
+	AceGamePath(G);
 	FString Store;
 	if (FParse::Value(FCommandLine::Get(), TEXT("-ace-storage="), Store)) StorageDir = Store; else StorageDir = FPaths::ProjectSavedDir();
 

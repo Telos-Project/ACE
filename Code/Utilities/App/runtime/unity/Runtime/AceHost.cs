@@ -111,6 +111,12 @@ namespace Ace
 			steps = null;
 			var o = new Dictionary<string, object> { { "dumps", dumps }, { "frames", (double)Rt.Frame }, { "seconds", Time.realtimeSinceStartupAsDouble - started } };
 			var prof = new Dictionary<string, object>(); foreach (var kv in Rt.Prof) prof[kv.Key] = kv.Value; o["profileMs"] = prof;
+			if (Rt.FrameMs.Count > 0)
+			{
+				var sorted = new List<float>(Rt.FrameMs); sorted.Sort();
+				int over = 0; foreach (var m in sorted) if (m > 25f) over++;
+				o["frameMs"] = new Dictionary<string, object> { { "frames", (double)sorted.Count }, { "median", (double)sorted[sorted.Count / 2] }, { "p99", (double)sorted[(int)(sorted.Count * 0.99)] }, { "max", (double)sorted[sorted.Count - 1] }, { "over25ms", (double)over } };
+			}
 			File.WriteAllText(outPath, Json.Write(o));
 			Debug.Log("[ace] drive done: " + outPath);
 			Application.Quit(0);

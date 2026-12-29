@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 const exporter = createRequire(import.meta.url)("./roblox.cjs");
 
 export const summary = "a Rojo project for Roblox Studio";
@@ -25,6 +25,17 @@ export async function build({ source, target, options, log }) {
 		assets: options.assets || "manifest", force: !!options.force, timeout: options.timeout ? Number(options.timeout) : 30000,
 		trace: options.trace || null
 	}, log);
+}
+
+export async function edit({ target, options }) {
+	if (!fs.existsSync(path.join(target, "default.project.json"))) throw new Error("nothing built here yet: " + path.join(target, "default.project.json"));
+	const place = path.join(target, "game.rbxlx");
+	const r = spawnSync(options.rojo || "rojo", ["build", "-o", place], { cwd: target, stdio: "inherit" });
+	if (r.error || r.status !== 0) throw new Error("could not build the place with Rojo" + (r.error ? ": " + r.error.message : "") + ". Pass -rojo <executable> if it is not on the path.");
+	const p = process.platform === "win32" ? spawn("cmd", ["/c", "start", '""', place], { detached: true, stdio: "ignore" }) : spawn(process.platform === "darwin" ? "open" : "xdg-open", [place], { detached: true, stdio: "ignore" });
+	p.on("error", e => console.error("could not open " + place + ": " + e.message));
+	p.unref();
+	console.log("opening " + place + " (a place file made from the Rojo project) in Roblox Studio");
 }
 
 export async function run({ target, options }) {
