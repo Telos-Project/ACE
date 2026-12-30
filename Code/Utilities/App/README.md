@@ -111,6 +111,12 @@ Audio and video: a WAV is written beside each MP3/OGG/FLAC and an MP4 beside eac
 - **Unreal:** opens `TARGET/project/AceDemo.uproject` in the Unreal editor. Press Play. With no `-ace-game=` argument the plugin plays `../game/game.json` (the `TARGET/game` folder a build leaves beside the project), if it is there. The editor target is built already, so it opens without a compile.
 - **Roblox:** builds `TARGET/game.rbxlx` from the Rojo project and opens it in Roblox Studio.
 
+## Names the engines use
+
+In the ACE Liberty specification, `launch.engine` (§2.1.3) is the name the host gives its own engine, and the specification lists none. These are the names the engines here give.
+
+- **`engine.state.launch.engine`** (the engine the game is running in): `"babylon"`, `"unity"`, `"unreal"`, `"godot"` or `"roblox"`.
+
 ## Dependencies
 
 Fetched the first time a build needs them (network access required) into the per-user cache, and copied into each project:

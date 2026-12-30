@@ -234,6 +234,21 @@ The reserved entity itself also carries, in `properties.meta.state.references`, 
 (§2.1.5.2). Like the rest of the entity's state it is rewritten each frame, and a script's writes to
 it are discarded.
 
+It also carries, in `properties.meta.state.launch`, what the game is running in and how it was
+started, as the host was given it:
+
+| Field | Type | Meaning |
+|---|---|---|
+| engine | string | The engine the game is running in, by its own name in lower case. Always present |
+| arguments | string[] | Where the game runs as a program on a machine: the command line it was started with, as a list of strings in the form of Node's `process.argv` (the program first, then each argument as given). Absent in a browser |
+| url | string | Where the game runs in a browser: the page's address exactly as the browser holds it, as a string, in the form of `window.location.href` (query and fragment included, nothing parsed). It follows the address if the page changes it. Absent outside a browser |
+
+Of `arguments` and `url`, one is present, according to where the game is running; a host that has
+neither (it was started with nothing to give) omits both, and `engine` is still there. They are text
+as received: a document shall not suppose a form for them, and shall treat what it reads from them
+as input from outside (§2.3.2 on building commands from text it did not write). A script's writes to
+`launch` are discarded.
+
 #### 2.1.4 - Scripts
 
 ##### 2.1.4.1 - Blunt Scripts
