@@ -22,12 +22,14 @@ folder convention (§2.5), and examples (§2.6).
 
 What the rest rests on: how a document is written, what an entity is and how a frame runs, the one
 entity that the runtime keeps for itself, the scripts that give a document its behaviour, how a
-world is spread over several documents, and how a game keeps the shaders it draws with.
+world is spread over several documents, how a game keeps the shaders it draws with, and what a
+platform around the game may add to it.
 
 #### 2.1.1 - Conventions
 
 All ACE component utilities shall have the tag "telos-ace", and their primary tag (index 0 of the
-tags list, per APInt §2.2.4) shall determine the type of component they represent.
+tags list, per APInt §2.2.4) shall determine the type of component they represent. Further tags
+may say on which kind of host a thing is acknowledged, or that the host added it (§2.1.7.1).
 
 ##### 2.1.1.1 - Components and Content
 
@@ -242,12 +244,18 @@ started, as the host was given it:
 | engine | string | The engine the game is running in, by its own name in lower case. Always present |
 | arguments | string[] | Where the game runs as a program on a machine: the command line it was started with, as a list of strings in the form of Node's `process.argv` (the program first, then each argument as given). Absent in a browser |
 | url | string | Where the game runs in a browser: the page's address exactly as the browser holds it, as a string, in the form of `window.location.href` (query and fragment included, nothing parsed). It follows the address if the page changes it. Absent outside a browser |
+| dependent | boolean | Always present. True where the platform the game runs on puts things of its own into it, such as an avatar for each player (§2.1.7); false where the game has control of everything in it |
+| trustExternal | boolean | Always present. Whether what the host adds to the document may use the components that run code or reach beyond the scene (§2.1.7.2). False unless the one running the game turned it on, by the host's own means (a flag, a setting) |
 
 Of `arguments` and `url`, one is present, according to where the game is running; a host that has
-neither (it was started with nothing to give) omits both, and `engine` is still there. They are text
-as received: a document shall not suppose a form for them, and shall treat what it reads from them
-as input from outside (§2.3.2 on building commands from text it did not write). A script's writes to
-`launch` are discarded.
+neither (it was started with nothing to give) omits both, and `engine`, `dependent` and
+`trustExternal` are still there. `arguments` and `url` are text as received: a document shall not
+suppose a form for them, and shall treat what it reads from them as input from outside (§2.3.2 on
+building commands from text it did not write).
+
+Nothing in `launch` can be changed from within the game. The rest of the reserved entity is restored
+after all scripts have run (§2.1.4.3); `launch` is restored as each script's output is applied, so a
+script that writes to it is undone before the next script reads it, and none sees another's attempt.
 
 #### 2.1.4 - Scripts
 
@@ -472,7 +480,7 @@ A game that brings shaders keeps them in a folder of its assets, `assets/content
     { "shaders": [ "grade.shader.json", "mix.shader.json" ] }
 
 A host reads the index, and each manifest it lists, before the world is shown; this is part of what
-the loading cover of `boot` waits for (§2.1.1.2). `boot.shaders` (§2.2.22) names another folder, or
+the loading cover of `boot` (§2.2.22) waits for. `boot.shaders` names another folder, or
 `false` for none. A game with no `index.json` brings no shaders, and a host draws everything with
 the shaders it has of its own (§2.1.6.3): the folder is only ever an addition.
 
@@ -613,6 +621,67 @@ the next choice and say so in `error`.
 A manifest that is wrong in any way (not JSON, a role the host does not know, a variant that names
 no files) is passed over and is an `error` of the component that needed it, never a failure of the
 document.
+
+#### 2.1.7 - Dependent and Independent Hosts
+
+On an *independent* host the game has control of everything in it: what is in the scene is what the
+document put there. A *dependent* host is a platform that puts things of its own into the game: the
+avatar that stands for each player, other players, an interface of the platform's. These are not of
+the document's writing, and a document may need to know of them, do without them, or carry parts
+meant for one kind of host only. `launch.dependent` (§2.1.3) says which kind the host is.
+
+##### 2.1.7.1 - Tags
+
+An entity, a package or a utility (for the first two, in the tags of its `meta`) may carry one of
+these, in any place of its tags after the primary tag (§2.1.1):
+
+| Tag | Meaning |
+|---|---|
+| dependent | Acknowledged only on a dependent host |
+| independent | Acknowledged only on an independent host |
+| external | Added to the document by the host, not written in it (§2.1.7.2) |
+
+A thing that is not acknowledged is treated as a utility without the tag `telos-ace` (§2.1.1.1): it
+takes no part in the scene, and stays in the document, where scripts can read it. On an entity or a
+package, a tag holds for everything beneath it. A thing tagged both `dependent` and `independent` is
+acknowledged nowhere; a thing with neither is acknowledged everywhere.
+
+##### 2.1.7.2 - External Content
+
+What a host adds to the document, it adds as entities tagged `external`, each named by the host,
+beneath a package aliased `external` in the root package. The runtime creates and maintains that
+package as it does `engine` (§2.1.3): documents do not define it, and any authored content at that
+path is discarded on load. An external entity carries the components that describe it as the host
+knows it (its transform, its mesh, its body), and is part of the scene like any other: queries meet
+it, bodies strike it, and a script can read it.
+
+A host adds, changes and removes only what is tagged `external`, and never changes what the document
+wrote. A script's writes to an external entity take effect as far as the host lets a game do what
+they say (a game may move a player's character, not change who the player is), and what the host
+refuses is discarded. A script cannot remove one: the host does, when what it stands for is gone.
+Nor can a script add the tag `external` to a thing or take it from one: the tag is the host's alone,
+and a write that does either is discarded.
+
+What is external is not trusted. On an external entity, a `script` (§2.2.18) and every component of
+§2.3 (those that reach beyond the scene: the network, the machine's store, its voice and devices)
+are not acknowledged, and stay in the document as data (§2.1.1.1), unless `launch.trustExternal`
+(§2.1.3) is true.
+
+##### 2.1.7.3 - Locking
+
+A `world` with `locked: true` (§2.2.22) asks the host to put nothing of its own into the game. A
+host that can do so does, and nothing in the document is tagged `external`. A host that cannot (a
+platform that gives every player an avatar whatever the game says) goes on as before, and the
+document can tell by what is tagged `external` in it.
+
+##### 2.1.7.4 - Fragments
+
+A document whose root entity has a `world` component (§2.2.22) is a game. One that has none is a
+*fragment*: an entity, or a set of them, written to be given to another game or to a platform, not
+to be run by itself. A fragment is a document like any other, with the same components and scripts.
+Whether a host accepts one, where it puts it, and what it takes as its origin are for the host to
+decide; what a host puts into a game it puts as external content (§2.1.7.2). A fragment meant for
+hosts of both kinds can carry a part for each, by the tags of §2.1.7.1.
 
 ### 2.2 - Core Components
 
@@ -1443,6 +1512,7 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | requires | string[] | [] | Required capabilities: "physics", "xr-vr", "xr-ar", "audio", "hands" |
 | physics | string | — | "character" asks for the collision support that `character` components (§2.2.5) need. A document names a capability, never an engine. Where it cannot be supplied, `character.state.available` is false, and the document should move itself as it would without it |
 | boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is the location of the game's shaders folder (§2.1.6.1), or `false` for none (default `assets/resources/shaders/`). `fonts` are loaded before the world is made, so text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts; it stays up to `warm` seconds more (6 if not given) while the shaders of everything that can be drawn are built, since otherwise each is built, with everything stopping, the first time its surface is seen. When `start` (a string) is given, the cover stays after the world is made and shows a button with that text, and goes when it is clicked (a page that has not been clicked cannot play sound, and a world that began without a click would be silent); `done` (default none) is shown over the button in place of `ready`. The status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number rounded down, such as `42%`) until the world is ready, then `ready` for good. When absent, the game just starts |
+| locked | boolean | false | Asks the host to put nothing of its own into the game, such as an avatar for each player (§2.1.7.3) |
 | origin | reference[] | — | An entity, named as a path, that the view is measured from. Where the world is far larger than a display's numbers can hold, every entity at the top of the document is drawn at its position *minus* that entity's, so what is near the viewer is drawn precisely wherever it is. Positions in the document are unchanged and kept at full precision. Absent, nothing is moved |
 
 A document with gravity (the default) has a physics simulation; a document with `gravity: null` has
@@ -1641,7 +1711,7 @@ loaded from. A document shall not suppose it can read an address its own origin 
 
 The player's speech, as text. The machine listens through the microphone and, each time the player
 has said something it understands, puts the words in `state.transcript`, so a document can answer:
-speech said back by `speech` (§2.3.7), an `audio` (§2.2.2) or a person on the network (§2.3.3) turns
+speech said back by `speech` (§2.3.7), an `audio` (§2.2.2) or a person on the network (§2.3.6) turns
 this into a conversation. How the words are made out, in which languages and how well, is the
 machine's, as the voices of `speech` are; a game shall not suppose that what it hears is right, or
 that it is heard at all (`state.supported`).
