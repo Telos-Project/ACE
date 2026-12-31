@@ -281,10 +281,13 @@ namespace Ace
 			var refs = new Dictionary<string, object>();
 			foreach (var kv in Refs) refs[kv.Key] = kv.Value;
 			st["references"] = refs;
+			// what the game runs in and how it was started (spec 2.1.3): the engine, and the command line as process.argv has it
+			var argv = new List<object>(); foreach (var a in Environment.GetCommandLineArgs()) argv.Add(a);
+			st["launch"] = new Dictionary<string, object> { { "engine", "unity" }, { "arguments", argv } };
 			var uts = J.Ensure(eng, "utilities");
 			var time = J.Ensure(J.Ensure(J.Ensure(uts, "time"), "properties"), "state");
 			double scale = J.Num(J.Obj(J.Obj(uts["time"], "properties"), "data"), "scale", 1.0);
-			time["delta"] = dt * scale; time["elapsed"] = Elapsed; time["frame"] = (double)Frame; time["step"] = Step; time["scale"] = scale;
+			time["delta"] = dt * scale; time["unscaled"] = dt; time["elapsed"] = Elapsed; time["frame"] = (double)Frame; time["step"] = Step; time["scale"] = scale;
 			var disp = J.Ensure(J.Ensure(J.Ensure(uts, "display"), "properties"), "state");
 			int w = Screen.width > 0 ? Screen.width : 1280, h = Screen.height > 0 ? Screen.height : 720;
 			disp["size"] = J.Arr(w, h); disp["aspect"] = (double)w / h; disp["pixelRatio"] = 1.0; disp["gesture"] = true; disp["fullscreen"] = false;

@@ -25,6 +25,9 @@ func table() -> Dictionary:
 		"socket": {"order": 0},
 		"storage": {"order": 0},
 		"speech": {"order": 0},
+		"listen": {"order": 0},
+		"capture": {"order": 0},
+		"serial": {"order": 0},
 		"obstacle": {"order": 50},
 		"character": {"order": 60},
 		"text": {"order": 0},
@@ -141,6 +144,9 @@ func create(runtime, type: String, instance: Dictionary) -> Variant:
 		"socket": return runtime.network.socket(runtime, instance)
 		"storage": return runtime.services.storage(runtime, instance)
 		"speech": return runtime.services.speech(runtime, instance)
+		"listen": return runtime.services.listen(runtime, instance)
+		"capture": return runtime.services.capture(runtime, instance)
+		"serial": return runtime.services.serial(runtime, instance)
 		"text": return _text(runtime, instance)
 		"collider": return _collider(runtime, instance)
 		"body": return _body(runtime, instance)

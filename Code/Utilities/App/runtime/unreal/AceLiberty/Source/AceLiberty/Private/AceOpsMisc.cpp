@@ -207,6 +207,44 @@ public:
 	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override { R.Set(TEXT("supported"), AceJ::B(false)); R.Set(TEXT("speaking"), AceJ::B(false)); R.Set(TEXT("loaded"), AceJ::B(true)); }
 };
 
+// ---------------------------------------------------------------- listen, capture and serial (ACE Liberty 2.3.4, 2.3.1, 2.3.5): what this machine does not give a document, said in the state
+
+class FListenOp : public FAceOp
+{
+public:
+	virtual FString Type() const override { return TEXT("listen"); }
+	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
+	{
+		R.Set(TEXT("supported"), AceJ::B(false)); R.Set(TEXT("listening"), AceJ::B(false)); R.Set(TEXT("transcript"), AceJ::S(TEXT(""))); R.Set(TEXT("confidence"), AceJ::N(0));
+		R.Set(TEXT("revision"), AceJ::N(0)); R.Set(TEXT("partial"), AceJ::S(TEXT(""))); R.Set(TEXT("error"), AceJ::S(TEXT("unsupported")));
+	}
+};
+
+class FCaptureOp : public FAceOp
+{
+public:
+	virtual FString Type() const override { return TEXT("capture"); }
+	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
+	{
+		const bool Wanted = R.Bool(TEXT("enabled"), true) && !R.Str(TEXT("source"), TEXT("")).IsEmpty();
+		R.Set(TEXT("supported"), AceJ::B(false)); R.Set(TEXT("recording"), AceJ::B(false)); R.Set(TEXT("captured"), AceJ::N(0));
+		R.Set(TEXT("status"), AceJ::S(Wanted ? TEXT("failed") : TEXT("idle")));
+		if (Wanted) R.Set(TEXT("error"), AceJ::S(TEXT("unsupported")));
+	}
+};
+
+class FSerialOp : public FAceOp
+{
+public:
+	virtual FString Type() const override { return TEXT("serial"); }
+	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
+	{
+		R.Set(TEXT("available"), AceJ::B(false)); R.Set(TEXT("revision"), AceJ::N(R.Num(TEXT("revision"), 0))); R.Set(TEXT("attempts"), AceJ::N(0)); R.Set(TEXT("sent"), AceJ::N(0));
+		R.Set(TEXT("refused"), AceJ::N(0)); R.Set(TEXT("dropped"), AceJ::N(0)); R.Set(TEXT("queued"), AceJ::N(0)); R.Set(TEXT("inbox"), AceJ::Arr({}));
+		if (R.Bool(TEXT("enabled"), true)) { R.Set(TEXT("status"), AceJ::S(TEXT("failed"))); R.Set(TEXT("error"), AceJ::S(TEXT("unavailable"))); }
+	}
+};
+
 // ---------------------------------------------------------------- terrain: a height field from an image
 
 class FTerrainOp : public FAceOp
@@ -494,6 +532,6 @@ void AceMakeOpsMisc(TArray<TSharedPtr<FAceOp>>& Out)
 	Out.Add(MakeShared<FTerrainOp>()); Out.Add(MakeShared<FStarOp>()); Out.Add(MakeShared<FPlanetOp>());
 	Out.Add(MakeShared<FHttpOp>()); Out.Add(MakeShared<FStorageOp>()); Out.Add(MakeShared<FCommandOp>()); Out.Add(MakeShared<FSocketOp>());
 	Out.Add(MakeShared<FAudioOp>()); Out.Add(AceMakeAnimationOp()); Out.Add(AceMakeScatterOp());
-	Out.Add(MakeShared<FParticlesOp>()); Out.Add(MakeShared<FSpeechOp>());
+	Out.Add(MakeShared<FParticlesOp>()); Out.Add(MakeShared<FSpeechOp>()); Out.Add(MakeShared<FListenOp>()); Out.Add(MakeShared<FCaptureOp>()); Out.Add(MakeShared<FSerialOp>());
 	for (const TCHAR* T : { TEXT("water"), TEXT("clouds"), TEXT("starfield") }) Out.Add(MakeShared<FUnsupportedOp>(T));
 }

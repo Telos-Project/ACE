@@ -8,6 +8,27 @@ THIRD_PARTY_INCLUDES_START
 #include "quickjs.h"
 THIRD_PARTY_INCLUDES_END
 
+// console.log / info / debug (0), warn (1), error (2): the values of one call, written as one line to the engine's log.
+static JSValue AceSay(JSContext* Ctx, JSValueConst, int Argc, JSValueConst* Argv, int Magic)
+{
+	FString Line;
+	for (int i = 0; i < Argc; i++)
+	{
+		JSValue Text = JS_UNDEFINED;
+		if (!JS_IsString(Argv[i])) Text = JS_JSONStringify(Ctx, Argv[i], JS_UNDEFINED, JS_UNDEFINED);
+		JSValueConst Use = JS_IsUndefined(Text) ? Argv[i] : Text;
+		size_t Len = 0;
+		const char* C = JS_ToCStringLen(Ctx, &Len, Use);
+		if (i > 0) Line += TEXT(" ");
+		if (C) { FUTF8ToTCHAR Conv(C, (int32)Len); Line += FString(Conv.Length(), Conv.Get()); JS_FreeCString(Ctx, C); }
+		JS_FreeValue(Ctx, Text);
+	}
+	if (Magic == 2) { UE_LOG(LogTemp, Error, TEXT("[script] %s"), *Line); }
+	else if (Magic == 1) { UE_LOG(LogTemp, Warning, TEXT("[script] %s"), *Line); }
+	else { UE_LOG(LogTemp, Display, TEXT("[script] %s"), *Line); }
+	return JS_UNDEFINED;
+}
+
 struct FAceScripts::FImpl
 {
 	UAceSubsystem& Rt;
@@ -65,6 +86,13 @@ FAceScripts::FAceScripts(UAceSubsystem& Rt) : Impl(MakeUnique<FImpl>(Rt))
 	JS_SetMemoryLimit(Impl->Run, 1024ull * 1024 * 1024);
 	JS_SetMaxStackSize(Impl->Run, 8 * 1024 * 1024);
 	Impl->Ctx = JS_NewContext(Impl->Run);
+	{
+		JSValue G0 = JS_GetGlobalObject(Impl->Ctx);
+		JS_SetPropertyStr(Impl->Ctx, G0, "__say_log", JS_NewCFunctionMagic(Impl->Ctx, AceSay, "log", 0, JS_CFUNC_generic_magic, 0));
+		JS_SetPropertyStr(Impl->Ctx, G0, "__say_warn", JS_NewCFunctionMagic(Impl->Ctx, AceSay, "warn", 0, JS_CFUNC_generic_magic, 1));
+		JS_SetPropertyStr(Impl->Ctx, G0, "__say_error", JS_NewCFunctionMagic(Impl->Ctx, AceSay, "error", 0, JS_CFUNC_generic_magic, 2));
+		JS_FreeValue(Impl->Ctx, G0);
+	}
 	const char* Boot =
 		"globalThis.__parse = function(s) { return JSON.parse(s); };"
 		"globalThis.__str = function(v) { return JSON.stringify(v); };"
@@ -72,7 +100,7 @@ FAceScripts::FAceScripts(UAceSubsystem& Rt) : Impl(MakeUnique<FImpl>(Rt))
 		"  for (var k in p) { var v = p[k]; if (v === null) { delete t[k]; continue; }"
 		"    if (typeof v === 'object' && !Array.isArray(v)) { if (typeof t[k] !== 'object' || t[k] === null || Array.isArray(t[k])) t[k] = {}; merge(t[k], v); } else t[k] = v; }"
 		"  return t; };"
-		"globalThis.console = { log: function() {}, warn: function() {}, error: function() {} };";
+		"globalThis.console = { log: __say_log, info: __say_log, debug: __say_log, warn: __say_warn, error: __say_error };";
 	JSValue R = JS_Eval(Impl->Ctx, Boot, strlen(Boot), "<boot>", JS_EVAL_TYPE_GLOBAL);
 	JS_FreeValue(Impl->Ctx, R);
 	JSValue G = JS_GetGlobalObject(Impl->Ctx);

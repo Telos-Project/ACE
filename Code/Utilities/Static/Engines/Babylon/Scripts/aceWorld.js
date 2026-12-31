@@ -2751,6 +2751,491 @@
 		}
 	};
 
+	// ================================================================ capture
+
+	/*
+
+		The machine's own microphone, camera or screen, taken into the document (ACE Liberty 2.3.1). The page asks the player before it opens
+		the device (`getUserMedia`, `getDisplayMedia`); what it is given is a MediaStream, which is put where a location can name it
+		(`stream:<path of the entity>`, in `ace.streams`), so that an `audio` plays the microphone, a `texture` shows the camera or the screen, and a `socket`
+		can send it. A picture (`snapshot`) is drawn from a video that shows the stream; a recording of a camera or a screen is the browser's own
+		(MediaRecorder: video/webm or video/mp4, without sound), and of a microphone is a WAV (16 bit, one channel, at `state.rate`) that is
+		made from what an audio context hears. `level` is the loudness of the last tenth of a second, each frame.
+
+	*/
+	const capture = {
+
+		type: "capture",
+
+		sources: { microphone: true, camera: true, screen: true },
+
+		supported: source => {
+
+			let devices = root.navigator != null ? root.navigator.mediaDevices : null;
+
+			if(devices == null || capture.sources[source] !== true)
+				return false;
+
+			return source === "screen" ? typeof devices.getDisplayMedia === "function" : typeof devices.getUserMedia === "function";
+		},
+
+		/* the stream's address, as a location: the entity that has the capture */
+		location: instance => "stream:" + instance.path.slice(0, -1).join("."),
+
+		key: data => JSON.stringify([data.source, data.device, data.size, data.fps, data.rate, data.echo, data.noise, data.revision]),
+
+		onCreate: (context, instance) => {
+
+			let object = {
+				stream: null, opened: null, token: 0, video: null, ctx: null, analyser: null, buffer: null, processor: null, silent: null,
+				pcm: null, recorder: null, chunks: null, began: 0, seconds: 0, captured: 0, pending: [], disposed: false, revision: instance.data.revision
+			};
+
+			ace.setState(context, instance.record, { supported: capture.supported(instance.data.source), recording: false, captured: 0 });
+
+			capture.sync(context, instance, object);
+
+			return object;
+		},
+
+		onChange: (context, instance, previous) => {
+
+			let object = instance.object;
+
+			if(object == null)
+				return;
+
+			if(instance.data.revision !== object.revision) {
+
+				object.revision = instance.data.revision;
+				ace.setState(context, instance.record, { snapshot: null, clip: null });
+			}
+
+			capture.sync(context, instance, object);
+		},
+
+		/* open, change or let go of the device, as the data says */
+		sync: (context, instance, object) => {
+
+			let data = instance.data, source = data.source, wanted = data.enabled !== false && typeof source === "string" && source !== "";
+
+			if(!wanted) {
+
+				if(object.stream != null || object.opened != null)
+					capture.release(context, instance, object);
+
+				ace.setState(context, instance.record, { supported: capture.supported(source), status: "idle", error: null });
+				return;
+			}
+
+			let key = capture.key(data);
+
+			if(object.opened === key)
+				return;
+
+			capture.release(context, instance, object);
+			object.opened = key;
+
+			if(!capture.supported(source)) {
+
+				ace.setState(context, instance.record, { supported: false, status: "failed", error: "unsupported" });
+				return;
+			}
+
+			let size = Array.isArray(data.size) ? data.size : [640, 360], fps = data.fps != null ? data.fps : 24, rate = data.rate != null ? data.rate : 16000;
+			let devices = root.navigator.mediaDevices, token = ++object.token, ask;
+
+			ace.setState(context, instance.record, { supported: true, status: "asking", error: null });
+
+			let video = () => ({ width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: fps } });
+
+			let open = async () => {
+
+				if(source === "screen")
+					return devices.getDisplayMedia({ video: video(), audio: false });
+
+				let named = null;
+
+				if(typeof data.device === "string" && data.device !== "" && !(source === "camera" && (data.device === "user" || data.device === "environment"))) {
+
+					try {
+
+						let all = await devices.enumerateDevices();
+						let found = all.find(d => d.kind === (source === "camera" ? "videoinput" : "audioinput") && d.label.toLowerCase().indexOf(data.device.toLowerCase()) >= 0);
+
+						named = found != null ? found.deviceId : null;
+
+					} catch(error) { }
+				}
+
+				if(source === "camera") {
+
+					let v = video();
+
+					if(data.device === "user" || data.device === "environment")
+						v.facingMode = { ideal: data.device };
+
+					if(named != null)
+						v.deviceId = { ideal: named };
+
+					return devices.getUserMedia({ video: v, audio: false });
+				}
+
+				let a = { echoCancellation: data.echo !== false, noiseSuppression: data.noise !== false, channelCount: 1, sampleRate: { ideal: rate } };
+
+				if(named != null)
+					a.deviceId = { ideal: named };
+
+				return devices.getUserMedia({ audio: a, video: false });
+			};
+
+			open().then(stream => {
+
+				if(object.disposed || token !== object.token) {
+
+					stream.getTracks().forEach(track => track.stop());
+					return;
+				}
+
+				capture.live(context, instance, object, stream);
+
+			}).catch(error => {
+
+				if(object.disposed || token !== object.token)
+					return;
+
+				let name = error != null ? error.name : "";
+				let why = name === "NotAllowedError" || name === "SecurityError" ? "denied" : name === "NotFoundError" || name === "OverconstrainedError" ? "nodevice" :
+					name === "NotReadableError" || name === "AbortError" ? "busy" : (error != null && error.message ? String(error.message) : "failed");
+
+				ace.setState(context, instance.record, { status: "failed", error: why });
+			});
+		},
+
+		live: (context, instance, object, stream) => {
+
+			let data = instance.data, source = data.source, state = { status: "live", error: null };
+
+			object.stream = stream;
+			ace.streams.set(capture.location(instance), stream);
+
+			let track = (source === "microphone" ? stream.getAudioTracks() : stream.getVideoTracks())[0], settings = track != null && track.getSettings ? track.getSettings() : { };
+
+			/* (the player may end a screen share, or take a device away, from the machine's own controls) */
+			if(track != null)
+				track.addEventListener("ended", () => {
+
+					if(!object.disposed && object.stream === stream) {
+
+						capture.release(context, instance, object);
+						ace.setState(context, instance.record, { status: "failed", error: "busy" });
+					}
+				});
+
+			if(source === "microphone") {
+
+				let Context = root.AudioContext || root.webkitAudioContext;
+
+				try {
+
+					object.ctx = new Context({ sampleRate: data.rate != null ? data.rate : 16000 });
+
+				} catch(error) {
+
+					object.ctx = new Context();
+				}
+
+				try { object.ctx.resume(); } catch(error) { }
+
+				let node = object.ctx.createMediaStreamSource(stream);
+
+				object.analyser = object.ctx.createAnalyser();
+				object.analyser.fftSize = 4096;
+				object.buffer = new Float32Array(object.analyser.fftSize);
+				node.connect(object.analyser);
+
+				object.processor = object.ctx.createScriptProcessor(2048, 1, 1);
+				object.silent = object.ctx.createGain();
+				object.silent.gain.value = 0;
+				node.connect(object.processor);
+				object.processor.connect(object.silent);
+				object.silent.connect(object.ctx.destination);
+				object.processor.onaudioprocess = event => {
+
+					if(object.pcm != null)
+						object.pcm.push(new Float32Array(event.inputBuffer.getChannelData(0)));
+				};
+
+				state.rate = object.ctx.sampleRate;
+				state.echo = settings.echoCancellation != null ? settings.echoCancellation === true : data.echo !== false;
+				state.level = 0;
+
+			} else {
+
+				state.size = [settings.width || 0, settings.height || 0];
+				state.fps = settings.frameRate != null ? Math.round(settings.frameRate) : (data.fps != null ? data.fps : 24);
+
+				if(root.document != null) {
+
+					object.video = root.document.createElement("video");
+					object.video.muted = true;
+					object.video.playsInline = true;
+					object.video.srcObject = stream;
+					object.video.play().catch(() => { });
+					object.video.addEventListener("loadeddata", () => {
+
+						if(object.video != null && object.video.videoWidth > 0)
+							ace.setState(context, instance.record, { size: [object.video.videoWidth, object.video.videoHeight] });
+
+						let waiting = object.pending.splice(0);
+
+						waiting.forEach(format => capture.picture(context, instance, object, format));
+
+						/* (a recording asked for before the first picture comes begins with it: it would be empty otherwise) */
+						if(object.wantRecord != null && object.began === 0) {
+
+							object.seconds = object.wantRecord;
+							object.wantRecord = null;
+							capture.begin(context, instance, object);
+						}
+					});
+				}
+			}
+
+			ace.setState(context, instance.record, state);
+		},
+
+		/* the loudness of the last tenth of a second, each frame */
+		onUpdate: (context, instance) => {
+
+			let object = instance.object;
+
+			if(object == null)
+				return;
+
+			/* (a recording ends by itself at the seconds asked, or at the limit) */
+			if(object.began > 0 && (root.performance.now() - object.began) / 1000 >= object.seconds)
+				capture.finish(context, instance, object);
+
+			if(object.analyser == null)
+				return;
+
+			object.analyser.getFloatTimeDomainData(object.buffer);
+
+			let count = Math.max(1, Math.min(object.buffer.length, Math.round(object.ctx.sampleRate * 0.1))), sum = 0;
+
+			for(let i = object.buffer.length - count; i < object.buffer.length; i++)
+				sum += object.buffer[i] * object.buffer[i];
+
+			let level = +Math.min(1, Math.sqrt(sum / count)).toFixed(3);
+
+			if(Math.abs(level - (instance.record.__level || 0)) > 0.001) {
+
+				instance.record.__level = level;
+				ace.setState(context, instance.record, { level });
+			}
+		},
+
+		onConsume: (context, instance, field, value) => {
+
+			let object = instance.object, source = instance.data.source;
+
+			if(object == null || object.stream == null)
+				return;
+
+			if(field === "snapshot" && source !== "microphone" && value !== false)
+				capture.picture(context, instance, object, value === "jpeg" ? "jpeg" : "png");
+
+			if(field === "record" && value !== false && object.began === 0) {
+
+				let limit = instance.data.limit != null ? instance.data.limit : 30;
+
+				object.seconds = typeof value === "number" && value > 0 ? Math.min(value, limit) : limit;
+
+				if(source !== "microphone" && object.video != null && !(object.video.videoWidth > 0))
+					object.wantRecord = object.seconds;
+				else
+					capture.begin(context, instance, object);
+			}
+
+			if(field === "stop" && value !== false) {
+
+				object.wantRecord = null;
+
+				if(object.began > 0)
+					capture.finish(context, instance, object);
+			}
+		},
+
+		picture: (context, instance, object, format) => {
+
+			let video = object.video;
+
+			if(video == null)
+				return;
+
+			if(!(video.videoWidth > 0)) {
+
+				object.pending.push(format);
+				return;
+			}
+
+			let canvas = root.document.createElement("canvas");
+
+			canvas.width = video.videoWidth;
+			canvas.height = video.videoHeight;
+			canvas.getContext("2d").drawImage(video, 0, 0);
+
+			object.captured++;
+			ace.setState(context, instance.record, { snapshot: canvas.toDataURL(format === "jpeg" ? "image/jpeg" : "image/png"), captured: object.captured });
+		},
+
+		begin: (context, instance, object) => {
+
+			let source = instance.data.source;
+
+			object.began = root.performance.now();
+
+			if(source === "microphone") {
+
+				object.pcm = [];
+
+			} else if(typeof root.MediaRecorder === "function") {
+
+				let kinds = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"];
+				let mime = kinds.find(kind => root.MediaRecorder.isTypeSupported(kind));
+				let recorder = new root.MediaRecorder(new root.MediaStream(object.stream.getVideoTracks()), mime != null ? { mimeType: mime } : { });
+
+				object.chunks = [];
+				recorder.ondataavailable = event => { if(event.data != null && event.data.size > 0) object.chunks.push(event.data); };
+				recorder.onstop = () => {
+
+					let type = String(recorder.mimeType || mime || "video/webm").split(";")[0], duration = +((root.performance.now() - object.recordedFrom) / 1000).toFixed(2), chunks = object.chunks;
+
+					object.chunks = null;
+					object.recorder = null;
+
+					new root.Blob(chunks, { type }).arrayBuffer().then(buffer => {
+
+						if(object.disposed)
+							return;
+
+						object.captured++;
+						ace.setState(context, instance.record, {
+							clip: { mime: type, data: capture.base64(new Uint8Array(buffer)), duration, bytes: buffer.byteLength }, captured: object.captured
+						});
+					});
+				};
+
+				object.recordedFrom = root.performance.now();
+				recorder.start();
+				object.recorder = recorder;
+
+			} else {
+
+				object.began = 0;
+				return;
+			}
+
+			ace.setState(context, instance.record, { recording: true });
+		},
+
+		finish: (context, instance, object) => {
+
+			let source = instance.data.source, duration = +((root.performance.now() - object.began) / 1000).toFixed(2);
+
+			object.began = 0;
+
+			if(source === "microphone" && object.pcm != null) {
+
+				let chunks = object.pcm, rate = object.ctx.sampleRate, length = 0;
+
+				object.pcm = null;
+				chunks.forEach(chunk => { length += chunk.length; });
+
+				let bytes = new Uint8Array(44 + length * 2), view = new DataView(bytes.buffer), at = 44;
+
+				"RIFF".split("").forEach((c, i) => view.setUint8(i, c.charCodeAt(0)));
+				view.setUint32(4, 36 + length * 2, true);
+				"WAVEfmt ".split("").forEach((c, i) => view.setUint8(8 + i, c.charCodeAt(0)));
+				view.setUint32(16, 16, true);
+				view.setUint16(20, 1, true);
+				view.setUint16(22, 1, true);
+				view.setUint32(24, rate, true);
+				view.setUint32(28, rate * 2, true);
+				view.setUint16(32, 2, true);
+				view.setUint16(34, 16, true);
+				"data".split("").forEach((c, i) => view.setUint8(36 + i, c.charCodeAt(0)));
+				view.setUint32(40, length * 2, true);
+
+				chunks.forEach(chunk => {
+
+					for(let i = 0; i < chunk.length; i++, at += 2)
+						view.setInt16(at, Math.round(Math.max(-1, Math.min(1, chunk[i])) * 32767), true);
+				});
+
+				object.captured++;
+				ace.setState(context, instance.record, {
+					recording: false, clip: { mime: "audio/wav", data: capture.base64(bytes), duration: +(length / rate).toFixed(2), bytes: bytes.length }, captured: object.captured
+				});
+
+				return;
+			}
+
+			ace.setState(context, instance.record, { recording: false });
+
+			if(object.recorder != null && object.recorder.state !== "inactive")
+				object.recorder.stop();
+		},
+
+		base64: buffer => asked.base64(buffer),
+
+		release: (context, instance, object) => {
+
+			object.token++;
+			object.opened = null;
+			object.began = 0;
+			object.pcm = null;
+			object.pending = [];
+			object.wantRecord = null;
+
+			if(object.recorder != null) {
+
+				object.recorder.onstop = null;
+
+				try { object.recorder.stop(); } catch(error) { }
+
+				object.recorder = null;
+			}
+
+			if(object.processor != null) { object.processor.onaudioprocess = null; try { object.processor.disconnect(); } catch(error) { } }
+			if(object.ctx != null) { try { object.ctx.close(); } catch(error) { } }
+
+			if(object.video != null) { object.video.pause(); object.video.srcObject = null; }
+
+			if(object.stream != null) {
+
+				object.stream.getTracks().forEach(track => track.stop());
+				ace.streams.set(capture.location(instance), null);
+			}
+
+			object.stream = null; object.video = null; object.ctx = null; object.analyser = null; object.processor = null; object.silent = null;
+
+			ace.setState(context, instance.record, { recording: false, level: 0 });
+		},
+
+		onDestroy: (context, instance) => {
+
+			let object = instance.object;
+
+			if(object == null)
+				return;
+
+			object.disposed = true;
+			capture.release(context, instance, object);
+		}
+	};
+
 	// ================================================================ storage
 
 	/*
@@ -3189,7 +3674,7 @@
 
 		type: "socket",
 
-		available: transport => transport === "websocket" ? typeof root.WebSocket === "function" :
+		available: transport => socket.isDevice(transport) ? socket.deviceApi(transport) : transport === "websocket" ? typeof root.WebSocket === "function" :
 			transport === "peer" ? typeof root.WebSocket === "function" && typeof root.RTCPeerConnection === "function" :
 			root.aceHost != null && typeof root.aceHost.connect === "function",
 
@@ -3214,9 +3699,9 @@
 
 		onDestroy: (context, instance) => socket.close(context, instance, 1000),
 
-		transport: instance => instance.data.transport || "websocket",
+		transport: instance => instance.data.transport || (instance.record.type === "serial" ? "serial" : "websocket"),
 
-		peerMode: instance => (instance.data.transport || "websocket") === "peer",
+		peerMode: instance => socket.transport(instance) === "peer",
 
 		/* the packs by tag, as the data names them */
 		packs: instance => {
@@ -3262,7 +3747,11 @@
 			state.lost = object.lost;
 			state.inbox = object.inbox.slice();
 			state.queued = socket.queued(object);
-			state.delivery = transport === "peer" ? ["reliable", "unreliable"] : transport === "udp" ? ["unreliable"] : ["reliable"];
+			if(!socket.isDevice(transport))
+				state.delivery = transport === "peer" ? ["reliable", "unreliable"] : transport === "udp" ? ["unreliable"] : ["reliable"];
+
+			if(object.device != null) state.device = object.device;
+			if(object.services != null) state.services = object.services;
 
 			if(transport === "peer" || transport === "udp")
 				state.maxMessage = 1200;
@@ -3370,7 +3859,11 @@
 			object.opened = false;
 			object.dirty = true;
 
-			if(data.enabled === false || typeof data.url !== "string" || data.url === "")
+			object.chosen = null;
+			object.device = null;
+			object.services = null;
+
+			if(data.enabled === false || (!socket.isDevice(transport) && instance.record.type !== "serial" && (typeof data.url !== "string" || data.url === "")))
 				return;
 
 			if(!socket.available(transport)) {
@@ -3380,7 +3873,9 @@
 				return;
 			}
 
-			if(transport === "tcp" || transport === "udp")
+			if(socket.isDevice(transport))
+				socket.device(context, instance);
+			else if(transport === "tcp" || transport === "udp")
 				socket.viaHost(context, instance);
 			else
 				socket.open(context, instance);
@@ -3419,6 +3914,336 @@
 				if(object.token === token)
 					socket.failed(context, instance, String(error && (error.code || error.message) || error));
 			});
+		},
+
+		/* ---- serial (2.3.5): a device joined to the machine, as a link of the same few things a WebSocket has. The player chooses it (when they have acted); what is read is `receive`d
+		   as it comes, what is written is given the message (for `to` and `op`). Each of the browser's APIs is the browser's own and not every browser has each. */
+		devices: ["serial", "bluetooth", "usb", "hid", "midi"],
+
+		isDevice: transport => socket.devices.indexOf(transport) >= 0,
+
+		deviceApi: transport => {
+
+			let navigator = root.navigator;
+
+			if(navigator == null || root.isSecureContext === false)
+				return false;
+
+			return transport === "serial" ? navigator.serial != null : transport === "bluetooth" ? navigator.bluetooth != null : transport === "usb" ? navigator.usb != null :
+				transport === "hid" ? navigator.hid != null : transport === "midi" ? typeof navigator.requestMIDIAccess === "function" : false;
+		},
+
+		/* the reason a device would not open, in the words of the specification */
+		deviceError: (error, transport) => {
+
+			let name = error != null ? error.name : "";
+
+			if(name === "NotAllowedError" || name === "SecurityError")
+				return "refused";
+
+			if(name === "NotFoundError")
+				return transport === "midi" ? "nodevice" : "refused";
+
+			if(name === "NetworkError" || name === "InvalidStateError" || name === "NotReadableError")
+				return "busy";
+
+			return error != null && error.message ? String(error.message) : "failed";
+		},
+
+		hex: number => ("0000" + (number >>> 0).toString(16)).slice(-4),
+
+		bytesOf: view => view instanceof Uint8Array ? view : view != null && view.buffer != null ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength) : new Uint8Array(view),
+
+		/* a request that the machine makes of the player waits for the player to have acted */
+		acted: (then) => {
+
+			let activation = root.navigator != null ? root.navigator.userActivation : null;
+
+			if(activation == null || activation.isActive || root.document == null)
+				return then();
+
+			let go = () => {
+
+				root.document.removeEventListener("pointerdown", go, true);
+				root.document.removeEventListener("keydown", go, true);
+				then();
+			};
+
+			root.document.addEventListener("pointerdown", go, true);
+			root.document.addEventListener("keydown", go, true);
+		},
+
+		device: (context, instance) => {
+
+			let object = instance.object, data = instance.data, token = object.token, transport = socket.transport(instance);
+
+			object.status = object.chosen != null ? "connecting" : "choosing";
+			object.attempts++;
+			object.dirty = true;
+
+			let options = isObject(data.options) ? data.options : { }, filters = (Array.isArray(data.filter) ? data.filter : []).filter(isObject);
+			let live = () => object.token === token;
+
+			let opened = (link, device, services) => {
+
+				if(!live()) {
+
+					try { link.close(1000, ""); } catch(error) { }
+					return;
+				}
+
+				object.ws = Object.assign({ host: true, bufferedAmount: 0 }, link);
+				object.device = device;
+				object.services = services != null ? services : null;
+				object.status = "open";
+				object.attempts = 0;
+				object.opened = true;
+				object.error = object.code = object.reason = null;
+				object.lastRecv = asked.now();
+				object.dirty = true;
+			};
+
+			let lost = () => { if(live() && object.opened) { socket.ended(context, instance, 1000, "", true); object.error = "lost"; object.dirty = true; } };
+			let take = (payload, from) => { if(live()) socket.receive(context, instance, payload, "reliable", from); };
+			let fail = error => { if(live()) socket.failed(context, instance, socket.deviceError(error, transport)); };
+
+			let run = async () => {
+
+				if(transport === "serial") {
+
+					let port = object.chosen || await root.navigator.serial.requestPort(filters.length > 0 ? { filters: filters.map(f => ({ usbVendorId: f.usbVendorId, usbProductId: f.usbProductId })) } : { });
+
+					object.chosen = port;
+					object.status = "connecting";
+					object.dirty = true;
+
+					await port.open({
+						baudRate: options.baudRate || 9600, dataBits: options.dataBits || 8, stopBits: options.stopBits || 1, parity: options.parity || "none", flowControl: options.flowControl || "none"
+					});
+
+					let info = port.getInfo ? port.getInfo() : { }, writer = port.writable.getWriter(), reader = port.readable.getReader(), line = data.framing === "line", decoder = new TextDecoder(), pending = "", closing = false;
+					let name = info.usbVendorId != null ? "usb " + socket.hex(info.usbVendorId) + ":" + socket.hex(info.usbProductId) : "serial port";
+
+					opened({
+						send: payload => writer.write(typeof payload === "string" ? new TextEncoder().encode(line ? payload + "\n" : payload) : payload),
+						close: () => {
+
+							closing = true;
+
+							reader.cancel().catch(() => { }).then(() => { try { reader.releaseLock(); } catch(error) { } return writer.close().catch(() => { }); })
+								.then(() => { try { writer.releaseLock(); } catch(error) { } return port.close(); }).catch(() => { });
+						}
+					}, { name, id: name });
+
+					(async () => {
+
+						try {
+
+							for(;;) {
+
+								let { value, done } = await reader.read();
+
+								if(done || closing)
+									break;
+
+								if(!line) {
+
+									take(value);
+									continue;
+								}
+
+								pending += decoder.decode(value, { stream: true });
+
+								let parts = pending.split("\n");
+
+								pending = parts.pop();
+								parts.forEach(part => { part = part.replace(/\r$/, ""); if(part !== "") take(part); });
+							}
+
+						} catch(error) { }
+
+						if(!closing)
+							lost();
+					})();
+
+					return;
+				}
+
+				if(transport === "midi") {
+
+					let access = await root.navigator.requestMIDIAccess({ sysex: options.sysex === true }), names = filters.map(f => String(f.name || "").toLowerCase());
+					let fits = port => names.length === 0 || names.some(n => n === "" || String(port.name).toLowerCase().indexOf(n) >= 0);
+					let input = Array.from(access.inputs.values()).find(fits), output = Array.from(access.outputs.values()).find(fits);
+
+					if(input == null && output == null)
+						throw Object.assign(new Error("no port"), { name: "NotFoundError" });
+
+					if(input != null)
+						input.onmidimessage = event => take(new Uint8Array(event.data));
+
+					access.onstatechange = event => { if(event.port && (event.port === input || event.port === output) && event.port.state === "disconnected") lost(); };
+
+					let name = (input || output).name;
+
+					opened({
+						send: payload => { if(output != null && typeof payload !== "string") output.send(Array.from(payload)); },
+						close: () => { if(input != null) input.onmidimessage = null; access.onstatechange = null; }
+					}, { name, id: (input || output).id });
+
+					return;
+				}
+
+				if(transport === "bluetooth") {
+
+					let wants = filters.map(f => { let one = { }; if(f.name != null) one.name = f.name; if(f.namePrefix != null) one.namePrefix = f.namePrefix; if(Array.isArray(f.services)) one.services = f.services; return one; });
+					let allowed = [];
+
+					filters.forEach(f => (f.services || []).forEach(s => allowed.push(s)));
+					(Array.isArray(options.optional) ? options.optional : []).forEach(s => allowed.push(s));
+
+					let device = object.chosen || await root.navigator.bluetooth.requestDevice(wants.length > 0 ? { filters: wants, optionalServices: allowed } : { acceptAllDevices: true, optionalServices: allowed });
+
+					object.chosen = device;
+					object.status = "connecting";
+					object.dirty = true;
+
+					let server = await device.gatt.connect(), have = { }, found = [];
+
+					for(let id of allowed) {
+
+						try { have[id] = await server.getPrimaryService(id); found.push(String(id)); } catch(error) { }
+					}
+
+					let characteristic = async to => {
+
+						let [service, name] = String(to).split("/"), held = have[service] || have[isNaN(+service) ? service : +service];
+
+						if(held == null)
+							throw new Error("not allowed");
+
+						return held.getCharacteristic(isNaN(+name) ? name : +name);
+					};
+
+					device.addEventListener("gattserverdisconnected", lost);
+
+					for(let entry of (Array.isArray(data.subscribe) ? data.subscribe : []).filter(isObject)) {
+
+						try {
+
+							let one = await characteristic(entry.service + "/" + entry.characteristic), from = entry.service + "/" + entry.characteristic;
+
+							one.addEventListener("characteristicvaluechanged", event => take(new Uint8Array(socket.bytesOf(event.target.value)), from));
+							await one.startNotifications();
+
+						} catch(error) { }
+					}
+
+					opened({
+						send: async (payload, message) => {
+
+							let one = await characteristic(message.to);
+
+							if(message.op === "read")
+								take(new Uint8Array(socket.bytesOf(await one.readValue())), message.to);
+							else
+								await one.writeValue(typeof payload === "string" ? new TextEncoder().encode(payload) : payload);
+						},
+						close: () => { device.removeEventListener("gattserverdisconnected", lost); try { device.gatt.disconnect(); } catch(error) { } }
+					}, { name: device.name || "", id: device.id }, found);
+
+					return;
+				}
+
+				if(transport === "usb") {
+
+					let device = object.chosen || await root.navigator.usb.requestDevice({ filters: filters.map(f => ({ vendorId: f.vendorId, productId: f.productId, classCode: f.classCode })) });
+
+					object.chosen = device;
+					object.status = "connecting";
+					object.dirty = true;
+
+					await device.open();
+					await device.selectConfiguration(options.configuration || 1);
+					await device.claimInterface(options.interface || 0);
+
+					let closing = false, inEndpoint = options.in, outEndpoint = options.out;
+
+					if(inEndpoint != null)
+						(async () => {
+
+							try {
+
+								while(!closing && live()) {
+
+									let result = await device.transferIn(inEndpoint, 64);
+
+									if(result.data != null && result.data.byteLength > 0)
+										take(new Uint8Array(socket.bytesOf(result.data)), "endpoint:" + inEndpoint);
+								}
+
+							} catch(error) { }
+
+							if(!closing)
+								lost();
+						})();
+
+					opened({
+						send: async (payload, message) => {
+
+							let to = message.to != null ? Number(String(message.to).replace(/^endpoint:/, "")) : outEndpoint;
+
+							await device.transferOut(to, typeof payload === "string" ? new TextEncoder().encode(payload) : payload);
+						},
+						close: () => { closing = true; device.close().catch(() => { }); }
+					}, { name: device.productName || "", id: String(device.serialNumber || socket.hex(device.vendorId) + ":" + socket.hex(device.productId)) });
+
+					return;
+				}
+
+				if(transport === "hid") {
+
+					let device = object.chosen || (await root.navigator.hid.requestDevice({ filters: filters.map(f => ({ vendorId: f.vendorId, productId: f.productId, usagePage: f.usagePage, usage: f.usage })) }))[0];
+
+					if(device == null)
+						throw Object.assign(new Error("none chosen"), { name: "NotFoundError" });
+
+					object.chosen = device;
+					object.status = "connecting";
+					object.dirty = true;
+
+					if(!device.opened)
+						await device.open();
+
+					let report = event => take(new Uint8Array(socket.bytesOf(event.data)), "report:" + event.reportId);
+
+					device.addEventListener("inputreport", report);
+
+					opened({
+						send: async (payload, message) => {
+
+							let [kind, number] = String(message.to || "report:0").split(":"), id = Number(number) || 0;
+
+							if(message.op === "read")
+								take(new Uint8Array(socket.bytesOf(await device.receiveFeatureReport(id))), message.to);
+							else if(kind === "feature")
+								await device.sendFeatureReport(id, typeof payload === "string" ? new TextEncoder().encode(payload) : payload);
+							else
+								await device.sendReport(id, typeof payload === "string" ? new TextEncoder().encode(payload) : payload);
+						},
+						close: () => { device.removeEventListener("inputreport", report); device.close().catch(() => { }); }
+					}, { name: device.productName || "", id: socket.hex(device.vendorId) + ":" + socket.hex(device.productId) });
+
+					return;
+				}
+			};
+
+			/* (the player has to have acted before the machine will show its list; a reconnect to the device already chosen needs no asking) */
+			let begin = () => { if(live()) run().catch(fail); };
+
+			if(object.chosen != null)
+				begin();
+			else
+				socket.acted(begin);
 		},
 
 		open: (context, instance) => {
@@ -3552,7 +4377,9 @@
 				if(object.token !== token)
 					return;
 
-				if(socket.transport(instance) === "tcp" || socket.transport(instance) === "udp")
+				if(socket.isDevice(socket.transport(instance)))
+					socket.device(context, instance);
+				else if(socket.transport(instance) === "tcp" || socket.transport(instance) === "udp")
 					socket.viaHost(context, instance);
 				else
 					socket.open(context, instance);
@@ -3828,7 +4655,7 @@
 									channel.send(payload);
 							});
 						else
-							object.ws.send(payload);
+							object.ws.send(payload, message);
 
 					} catch(error) {
 
@@ -5229,7 +6056,10 @@
 		}
 	};
 
-	ace.register([terrain, scatter, particles, speech, listen, storage, http, command, socket, water, clouds]);
+	/* serial (2.3.5) is the same standing connection, to a device joined to the machine: what `socket` does with the outbox and the inbox is what it does */
+	const serial = Object.assign({ }, socket, { type: "serial" });
+
+	ace.register([terrain, scatter, particles, speech, listen, capture, storage, http, command, socket, serial, water, clouds]);
 
 	/* ================================================================ boot
 

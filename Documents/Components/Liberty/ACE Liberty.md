@@ -349,6 +349,16 @@ make that cheaper is its own, so long as no script can tell:
 A script that is added, or whose code changes, during a frame runs in its new form from the next. A
 script that throws has its error recorded as itself (§2.1.4.3) and the scripts after it run.
 
+##### 2.1.4.8 - Console
+
+A script of a language that has a console (`js` has `console`) may write lines for whoever is
+running the game: `console.log` and `console.info` for what it has to say, `console.warn` and
+`console.error` for what is wrong. A line is text; a value that is not text is written as its JSON,
+and several values on one line are separated by a space. The lines go, in the order written, to the
+host's own output for developers (the browser's console; a program's standard output, with warnings
+and errors on its standard error; the engine's log), and change nothing in the document. A host with
+nowhere to put them discards them.
+
 #### 2.1.5 - External Packages
 
 A package may be given as a string in place of an object (APInt §2.1.2). The string is a *location*;

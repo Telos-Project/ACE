@@ -78,6 +78,10 @@ Writes a [Rojo](https://rojo.space) project to `TARGET` that plays in Roblox Stu
 
 Roblox has no way to refer to a local mesh, image or sound file: every asset must be uploaded and referred to by an asset id, which needs your own credentials. After building with `-assets manifest`, run `tarmac sync --target roblox` in the target; the project's own `README.md` lists the files to upload. Rojo, Tarmac and Roblox Studio are installed separately.
 
+## Where `console` goes
+
+A script's `console.log`, `console.warn` and `console.error` (Liberty §2.1.4.8) are written as lines starting `[script]`. Babylon: the browser's console. Godot: standard output, with warnings and errors in its warning and error log. Unity and Unreal: the engine's log (Unity's `-logFile`, Unreal's `-log`).
+
 ## Unity
 
 Makes a Unity 6 project in `TARGET/project` and builds a Windows player from it without opening the editor (`TARGET/player/ace.exe`). Windows only; Unity needs its Windows Mono build support module. A built player can read another game with `-ace-game <path to game.json>`.
@@ -85,7 +89,7 @@ Makes a Unity 6 project in `TARGET/project` and builds a Windows player from it 
 | Flag | Meaning |
 |---|---|
 | `-editor <Unity.exe>` | The editor to build with (default `$UNITY_EDITOR`, or the newest 6000.x under the Unity Hub) |
-| `-run` flags | `-headless` (no window; stops after 120 seconds unless `-seconds` says otherwise), `-seconds <n>` (0: no limit), `-keep` (keep saved data), `-drive <drive.json>` |
+| `-run` flags | `-headless` (no window; stops after 120 seconds unless `-seconds` says otherwise), `-seconds <n>` (0: no limit), `-keep` (a headless run starts clean unless this is given; a run with a window always keeps saved data), `-fresh` (start clean even with a window), `-drive <drive.json>` |
 
 `runtime/unity` is a Unity package. To use it in your own project instead, copy it into `Assets/Ace` (and put `Jint.dll` and `Acornima.dll`, netstandard2.0 builds, in `Runtime/Plugins`); it starts itself when a game is given.
 
@@ -96,7 +100,7 @@ Makes an Unreal Engine 5 code project in `TARGET/project` with the `AceLiberty` 
 | Flag | Meaning |
 |---|---|
 | `-engine-path <UE root>` | The Unreal Engine folder (default `$UE_ROOT`, or the newest `UE_5.*` under `Epic Games`) |
-| `-run` flags | `-headless` (no window; stops after 180 seconds unless `-seconds` says otherwise), `-seconds <n>` (0: no limit), `-keep` (keep saved data), `-drive <drive.json>` |
+| `-run` flags | `-headless` (no window; stops after 180 seconds unless `-seconds` says otherwise), `-seconds <n>` (0: no limit), `-keep` (a headless run starts clean unless this is given; a run with a window always keeps saved data), `-fresh` (start clean even with a window), `-drive <drive.json>` |
 
 The game can be pointed elsewhere with the arguments `-ace-game=<path to game.json>` and `-ace-storage=<folder for saved data>`. To use the plugin in your own project, copy `runtime/unreal/AceLiberty` into its `Plugins` folder, enable it, and start the game with `-ace-game=...`; it also needs the engine's ProceduralMeshComponent plugin. The plugin needs QuickJS built into `Source/ThirdParty/quickjs` (`include/quickjs.h`, `lib/Win64/qjs.lib`, static, Release, `/MD`) when you do not use a build here.
 
@@ -116,6 +120,17 @@ Audio and video: a WAV is written beside each MP3/OGG/FLAC and an MP4 beside eac
 In the ACE Liberty specification, `launch.engine` (§2.1.3) is the name the host gives its own engine, and the specification lists none. These are the names the engines here give.
 
 - **`engine.state.launch.engine`** (the engine the game is running in): `"babylon"`, `"unity"`, `"unreal"`, `"godot"` or `"roblox"`.
+
+## What an engine can give a document that a machine may lack
+
+Some components reach for something a machine may not have, and the specification lets a machine say so in the state. Every engine here carries these components, and reports what it cannot do:
+
+- **`capture`** (microphone, camera, screen): Babylon opens them in the browser (the browser asks the player), and records and takes pictures. Godot, Unity, Unreal and Roblox report `supported: false` and, when a `source` is asked for, `status: "failed"`, `error: "unsupported"`.
+- **`serial`** (serial ports, Bluetooth, USB, HID, MIDI): Babylon opens them where the browser has Web Serial, Web Bluetooth, WebUSB, WebHID and Web MIDI, and the player chooses the device; the others report `available: false`, `error: "unavailable"`. Only the choosing, the failures and the states have been tried: no device has been connected to it yet.
+- **`listen`** (speech recognition): Babylon uses the browser's; the others report `supported: false`, `error: "unsupported"`.
+- Roblox also reports `speech`, `storage`, `command` and `socket` as unavailable.
+
+`engine.state.launch` (the engine, and the command line or the address) is written by every engine; Roblox gives only the engine.
 
 ## Dependencies
 

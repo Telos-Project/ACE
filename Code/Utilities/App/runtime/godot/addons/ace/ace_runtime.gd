@@ -1376,6 +1376,12 @@ func sky_cube() -> Cubemap:
 ## Packages named by a location (Liberty §2.7): asked for the frame after they
 ## are named, let go the frame after they are not.
 var _refs: Dictionary = {}
+
+## What the game runs in and how it was started (spec 2.1.3): the engine, and the command line as process.argv has it (the program, then the arguments).
+func _launch() -> Dictionary:
+	var arguments = [OS.get_executable_path()]
+	arguments.append_array(OS.get_cmdline_args())
+	return {"engine": "godot", "arguments": arguments}
 var _refs_asked: Array = []
 
 
@@ -2198,7 +2204,7 @@ func _sync(delta: float) -> void:
 	## The state is rewritten wholesale each frame; only the authored data is
 	## carried across, so that a scale or a cursor mode a script set persists.
 	var fresh = {
-		"properties": {"meta": {"state": {"references": _refs}}},
+		"properties": {"meta": {"state": {"references": _refs, "launch": _launch()}}},
 		"utilities": {
 			"time": {"properties": {
 				"tags": ["time", _doc.TAG],

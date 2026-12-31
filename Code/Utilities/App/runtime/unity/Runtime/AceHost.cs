@@ -88,6 +88,7 @@ namespace Ace
 					var es = new Dictionary<string, object>();
 					foreach (var k in J.StrList(J.Get(s, "dump")))
 						if (Rt.EntByKey.ContainsKey(k)) es[k] = J.Clone(Rt.EntByKey[k].Pkg);
+						else if (k == "engine") es[k] = J.Clone(J.Obj(J.Obj(Rt.Root, "packages"), "engine"));       // (the reserved entity is not one of the document's own)
 					one["entities"] = es;
 					one["errors"] = J.Strs(Rt.Errors);
 					dumps.Add(one);

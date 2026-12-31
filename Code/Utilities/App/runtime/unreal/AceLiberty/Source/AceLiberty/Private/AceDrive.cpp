@@ -80,7 +80,7 @@ void AceDriveTick(UAceSubsystem& Rt)
 			One->SetStringField(TEXT("label"), AceJ::Str(S, TEXT("label"), TEXT("")));
 			One->SetNumberField(TEXT("frame"), Rt.Frame); One->SetNumberField(TEXT("elapsed"), Rt.Elapsed);
 			FObj Es = MakeShared<FJsonObject>();
-			for (const FString& K : AceJ::StrList(AceJ::Get(S, TEXT("dump")))) { FAceEnt** E = Rt.EntByKey.Find(K); if (E) Es->SetField(K, AceJ::Clone(MakeShared<FJsonValueObject>((*E)->Pkg))); }
+			for (const FString& K : AceJ::StrList(AceJ::Get(S, TEXT("dump")))) { FAceEnt** E = Rt.EntByKey.Find(K); if (E) Es->SetField(K, AceJ::Clone(MakeShared<FJsonValueObject>((*E)->Pkg))); else if (K == TEXT("engine")) Es->SetField(K, AceJ::Clone(MakeShared<FJsonValueObject>(AceJ::Obj(AceJ::Obj(Rt.Root, TEXT("packages")), TEXT("engine"))))); }
 			One->SetObjectField(TEXT("entities"), Es);
 			One->SetField(TEXT("errors"), AceJ::StrArr(Rt.Errors));
 			D.Dumps.Add(MakeShared<FJsonValueObject>(One));

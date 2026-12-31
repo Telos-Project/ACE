@@ -21,6 +21,12 @@ namespace Ace
 		{
 			this.rt = rt;
 			eng = new Engine(o => o.Strict(false));
+			eng.SetValue("__say", new Action<string, string>((level, text) =>
+			{
+				if (level == "error") UnityEngine.Debug.LogError("[script] " + text);
+				else if (level == "warn") UnityEngine.Debug.LogWarning("[script] " + text);
+				else UnityEngine.Debug.Log("[script] " + text);
+			}));
 			eng.Execute(@"
 				globalThis.__parse = function(s) { return JSON.parse(s); };
 				globalThis.__str = function(v) { return JSON.stringify(v); };
@@ -35,7 +41,18 @@ namespace Ace
 					}
 					return t;
 				};
-				globalThis.console = { log: function() {}, warn: function() {}, error: function() {} };
+				globalThis.console = (function() {
+						function say(level) { return function() {
+							var p = [];
+							for (var i = 0; i < arguments.length; i++) {
+								var a = arguments[i];
+								if (typeof a === 'string') { p.push(a); continue; }
+								try { var j = JSON.stringify(a); p.push(j === undefined ? String(a) : j); } catch (e) { p.push(String(a)); }
+							}
+							__say(level, p.join(' '));
+						}; }
+						return { log: say('log'), info: say('log'), debug: say('log'), warn: say('warn'), error: say('error') };
+					})();
 			");
 			fnParse = eng.GetValue("__parse");
 			fnStr = eng.GetValue("__str");

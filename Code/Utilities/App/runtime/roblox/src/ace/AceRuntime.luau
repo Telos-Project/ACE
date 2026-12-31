@@ -799,11 +799,59 @@ function AceRuntime._traceOne(self: Runtime, wanted: string)
 		"check the path against the document's own package names")
 end
 
+-- The reserved entity (the specification's 2.1.3): written afresh each frame, the
+-- authored data of its components carried across. Roblox gives it the time and
+-- the launch (the engine; a Roblox experience has no command line and no
+-- address to give); the display and the controllers are not written here yet.
+function AceRuntime._reserve(self: Runtime, delta: number)
+
+	local root: any = self.data
+
+	if type(root.packages) ~= "table" then
+		root.packages = {}
+	end
+
+	local previous: any = root.packages[AceDocument.RESERVED]
+	local timeData: any = {}
+
+	if type(previous) == "table" and type(previous.utilities) == "table" then
+		local held: any = previous.utilities.time
+		if type(held) == "table" and type(held.properties) == "table" and type(held.properties.data) == "table" then
+			timeData = held.properties.data
+		end
+	end
+
+	local scale: number = if type(timeData.scale) == "number" then timeData.scale else 1
+
+	root.packages[AceDocument.RESERVED] = {
+		properties = { meta = { state = { references = {}, launch = { engine = "roblox" } } } },
+		utilities = {
+			time = {
+				properties = {
+					tags = { "time", AceDocument.TAG },
+					data = timeData,
+					state = {
+						delta = delta * scale,
+						unscaled = delta,
+						elapsed = self.elapsed,
+						frame = self.frame,
+						step = 1 / 60,
+						scale = scale,
+						now = os.time() * 1000,
+					},
+				},
+			},
+		},
+	}
+end
+
 function AceRuntime.step(self: Runtime, delta: number)
 
 	self.errors = {}
 	self.frame += 1
 	self.elapsed += delta
+
+	self:_reserve(delta)
 
 	self.resolved = AceDocument.collect(self.data)
 

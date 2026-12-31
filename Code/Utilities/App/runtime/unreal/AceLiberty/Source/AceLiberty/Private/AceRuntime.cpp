@@ -240,11 +240,29 @@ void UAceSubsystem::WriteReserved(double Dt)
 	FObj RefObj = MakeShared<FJsonObject>();
 	for (const auto& KV : Refs) RefObj->SetStringField(KV.Key, KV.Value);
 	St->SetObjectField(TEXT("references"), RefObj);
+	// what the game runs in and how it was started (spec 2.1.3): the engine, and the command line as process.argv has it (the program, then each argument as given)
+	{
+		FObj Launch = MakeShared<FJsonObject>();
+		Launch->SetStringField(TEXT("engine"), TEXT("unreal"));
+		TArray<TSharedPtr<FJsonValue>> Argv;
+		Argv.Add(MakeShared<FJsonValueString>(FPlatformProcess::ExecutablePath()));
+		const FString Line = FCommandLine::Get();
+		FString Word; bool Quoted = false, Any = false;
+		for (int32 I = 0; I <= Line.Len(); ++I)
+		{
+			const TCHAR C = I < Line.Len() ? Line[I] : TEXT(' ');
+			if (C == TEXT('"')) { Quoted = !Quoted; Any = true; }
+			else if (C == TEXT(' ') && !Quoted) { if (Any || !Word.IsEmpty()) Argv.Add(MakeShared<FJsonValueString>(Word)); Word.Reset(); Any = false; }
+			else Word.AppendChar(C);
+		}
+		Launch->SetArrayField(TEXT("arguments"), Argv);
+		St->SetObjectField(TEXT("launch"), Launch);
+	}
 	FObj Uts = AceJ::Ensure(Eng, TEXT("utilities"));
 	FObj TimeData = AceJ::Obj(AceJ::Obj(AceJ::Obj(Uts, TEXT("time")), TEXT("properties")), TEXT("data"));
 	double Scale = AceJ::Num(TimeData, TEXT("scale"), 1.0);
 	FObj Time = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Uts, TEXT("time")), TEXT("properties")), TEXT("state"));
-	Time->SetNumberField(TEXT("delta"), Dt * Scale); Time->SetNumberField(TEXT("elapsed"), Elapsed); Time->SetNumberField(TEXT("frame"), Frame); Time->SetNumberField(TEXT("step"), Step); Time->SetNumberField(TEXT("scale"), Scale);
+	Time->SetNumberField(TEXT("delta"), Dt * Scale); Time->SetNumberField(TEXT("unscaled"), Dt); Time->SetNumberField(TEXT("elapsed"), Elapsed); Time->SetNumberField(TEXT("frame"), Frame); Time->SetNumberField(TEXT("step"), Step); Time->SetNumberField(TEXT("scale"), Scale);
 	FObj Disp = AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Uts, TEXT("display")), TEXT("properties")), TEXT("state"));
 	FVector2D Size(1280, 720);
 	if (GEngine && GEngine->GameViewport) GEngine->GameViewport->GetViewportSize(Size);

@@ -6525,7 +6525,11 @@
 
 			let reserved = {
 				/* the state of the references the document names (loading, loaded, failed), by location (spec 2.7) */
-				properties: { meta: { state: { references: Object.assign({ }, context.referenceState) } } },
+				/* what the game runs in and how it was started: a browser has the address (spec 2.1.3) */
+				properties: { meta: { state: {
+					references: Object.assign({ }, context.referenceState),
+					launch: Object.assign({ engine: "babylon" }, typeof location !== "undefined" ? { url: String(location.href) } : { })
+				} } },
 				utilities: {
 					time: {
 						properties: {

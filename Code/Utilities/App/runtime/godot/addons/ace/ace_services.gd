@@ -1,5 +1,6 @@
 ## The components that reach outside the scene: `storage` (Liberty §2.3.23) and
-## `speech` (§2.3.22).
+## `speech` (§2.3.22). `listen`, `capture` and `serial` (§2.3.4, §2.3.1, §2.3.5) are made here too, to say what this machine does
+## of them: Godot has no speech recognition, no microphone or camera capture and no serial or Bluetooth devices to give a document, so each says so.
 extends RefCounted
 
 const FILE = "user://ace_storage.json"
@@ -164,3 +165,43 @@ func _recite(runtime, object: Dictionary, data: Dictionary) -> bool:
 		return true
 
 	return false
+
+
+# ------------------------------------------------------------------- listen, capture, serial: what this machine does not have
+
+func listen(runtime, instance: Dictionary) -> Dictionary:
+	runtime.set_state(instance["record"], {
+		"supported": false, "listening": false, "transcript": "", "confidence": 0, "revision": 0, "partial": "", "error": "unsupported"
+	})
+
+	return {}
+
+
+func capture(runtime, instance: Dictionary) -> Dictionary:
+	var data: Dictionary = instance["data"]
+	var wanted = data.get("enabled", true) != false and str(data.get("source", "")) != ""
+
+	var state = {"supported": false, "recording": false, "captured": 0, "status": "idle"}
+
+	if wanted:
+		state["status"] = "failed"
+		state["error"] = "unsupported"
+
+	runtime.set_state(instance["record"], state)
+
+	return {}
+
+
+func serial(runtime, instance: Dictionary) -> Dictionary:
+	var data: Dictionary = instance["data"]
+	var state = {
+		"available": false, "revision": int(data.get("revision", 0)), "attempts": 0, "sent": 0, "refused": 0, "dropped": 0, "queued": 0, "inbox": []
+	}
+
+	if data.get("enabled", true) != false:
+		state["status"] = "failed"
+		state["error"] = "unavailable"
+
+	runtime.set_state(instance["record"], state)
+
+	return {}

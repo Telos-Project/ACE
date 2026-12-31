@@ -1492,6 +1492,9 @@ class Translator {
 
 		if(host.type === "Identifier" && !callee.computed) {
 
+			if(host.name === "console" && ["log", "info", "debug", "warn", "error"].includes(name))
+				return "_js_console(\"" + (name === "warn" || name === "error" ? name : "log") + "\", [" + args.join(", ") + "])";
+
 			if(host.name === "Math" && MATH[name] != null) {
 
 				let given = node.arguments.map((entry, index) => this.num(entry, args[index]));
@@ -2072,6 +2075,20 @@ func _js_hypot(parts: Array) -> float:
 	for each in parts:
 		total += _js_n(each) * _js_n(each)
 	return sqrt(total)
+
+
+func _js_console(level: String, parts: Array):
+	var words = []
+	for each in parts:
+		words.append(each if each is String else _js_json(each))
+	var line = "[script] " + " ".join(words)
+	if level == "error":
+		push_error(line)
+	elif level == "warn":
+		push_warning(line)
+	else:
+		print(line)
+	return null
 
 
 ## --- what scripts of the page needed besides ---

@@ -16,7 +16,7 @@ namespace Ace
 				new WorldOp(), new TextureOp(), new MaterialOp(), new MeshOp(), new TextOp(), new CameraOp(), new LightOp(),
 				new ColliderOp(), new BodyOp(), new JointOp(), new CharacterOp(), new ObstacleOp(), new QueryOp(),
 				new AudioOp(), new ParticlesOp(), new TerrainOp(), new StarOp(), new PlanetOp(), new StarfieldOp(),
-				new HttpOp(), new StorageOp(), new CommandOp(), new SocketOp(), new SpeechOp(), new UnsupportedOp("water"), new UnsupportedOp("clouds"),
+				new HttpOp(), new StorageOp(), new CommandOp(), new SocketOp(), new SpeechOp(), new ListenOp(), new CaptureOp(), new SerialOp(), new UnsupportedOp("water"), new UnsupportedOp("clouds"),
 				new ScatterOp(), new AnimationOp()
 			};
 		}

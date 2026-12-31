@@ -68,6 +68,11 @@ function AceOperators.table(): { [string]: { order: number } }
 		http = { order = 0 },
 		command = { order = 0 },
 		socket = { order = 0 },
+		serial = { order = 0 },
+		capture = { order = 0 },
+		listen = { order = 0 },
+		speech = { order = 0 },
+		storage = { order = 0 },
 	}
 end
 
@@ -193,7 +198,9 @@ function AceOperators.create(runtime: Runtime, type_: string, instance: any): an
 	if type_ == "query" then return {} end
 	if type_ == "script" then return {} end
 	if type_ == "http" then return AceOperators.http(runtime, instance) end
-	if type_ == "command" or type_ == "socket" then return AceOperators.unavailable(runtime, type_, instance) end
+	if type_ == "command" or type_ == "socket" or type_ == "serial" or type_ == "capture" or type_ == "listen" or type_ == "speech" or type_ == "storage" then
+		return AceOperators.unavailable(runtime, type_, instance)
+	end
 
 	runtime:report(type_, "create", "no operator for component type")
 
@@ -969,10 +976,50 @@ function AceOperators.httpChanged(runtime: Runtime, instance: any)
 end
 
 -- A component that Roblox cannot carry out: a program cannot be started from
--- a game server, and a raw socket is not offered. It is there, and says so.
+-- a game server, a raw socket and a device joined to the machine are not
+-- offered, and a server has no microphone, camera, speech recognition or
+-- voice, and nothing kept between visits that a document may read back.
+-- It is there, and says so in the words of the specification.
 function AceOperators.unavailable(runtime: Runtime, type_: string, instance: any): { [string]: any }
 
-	runtime:setState(instance.record, { status = "failed", error = "refused" })
+	local data: { [string]: any } = instance.data
+	local wanted = data.enabled ~= false
+
+	if type_ == "command" or type_ == "socket" then
+
+		runtime:setState(instance.record, { available = false, status = "failed", error = "unavailable" })
+
+	elseif type_ == "serial" then
+
+		runtime:setState(instance.record, {
+			available = false, revision = data.revision or 0, attempts = 0, sent = 0, refused = 0, dropped = 0, queued = 0, inbox = {},
+			status = if wanted then "failed" else AceOperators.ABSENT, error = if wanted then "unavailable" else AceOperators.ABSENT,
+		})
+
+	elseif type_ == "capture" then
+
+		local asked = wanted and type(data.source) == "string" and data.source ~= ""
+
+		runtime:setState(instance.record, {
+			supported = false, recording = false, captured = 0,
+			status = if asked then "failed" else "idle", error = if asked then "unsupported" else AceOperators.ABSENT,
+		})
+
+	elseif type_ == "listen" then
+
+		runtime:setState(instance.record, {
+			supported = false, listening = false, transcript = "", confidence = 0, revision = 0, partial = "", error = "unsupported",
+		})
+
+	elseif type_ == "speech" then
+
+		runtime:setState(instance.record, { supported = false, speaking = false })
+
+	elseif type_ == "storage" then
+
+		runtime:setState(instance.record, { available = false, value = "", revision = data.revision or 0 })
+	end
+
 	runtime:report(type_, "create", "Roblox does not offer this to an experience")
 
 	return {}

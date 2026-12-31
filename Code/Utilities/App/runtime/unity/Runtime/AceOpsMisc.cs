@@ -280,6 +280,47 @@ namespace Ace
 		public override void Change(Rt rt, Rec r, Inst i) { }
 	}
 
+	// listen, capture and serial (ACE Liberty 2.3.4, 2.3.1, 2.3.5): Unity gives a document no speech recognition, no microphone or camera capture
+	// and no serial or Bluetooth device, and each says so in its state.
+
+	public class ListenOp : Op
+	{
+		public override string Type { get { return "listen"; } }
+		public override object Create(Rt rt, Rec r)
+		{
+			r.Set("supported", false); r.Set("listening", false); r.Set("transcript", ""); r.Set("confidence", 0.0); r.Set("revision", 0.0); r.Set("partial", ""); r.Set("error", "unsupported");
+			return null;
+		}
+		public override void Change(Rt rt, Rec r, Inst i) { }
+	}
+
+	public class CaptureOp : Op
+	{
+		public override string Type { get { return "capture"; } }
+		public override object Create(Rt rt, Rec r)
+		{
+			r.Set("supported", false); r.Set("recording", false); r.Set("captured", 0.0);
+			bool wanted = r.Bool("enabled", true) && r.Str("source", "") != "";
+			r.Set("status", wanted ? "failed" : "idle");
+			if (wanted) r.Set("error", "unsupported");
+			return null;
+		}
+		public override void Change(Rt rt, Rec r, Inst i) { }
+	}
+
+	public class SerialOp : Op
+	{
+		public override string Type { get { return "serial"; } }
+		public override object Create(Rt rt, Rec r)
+		{
+			r.Set("available", false); r.Set("revision", r.Num("revision", 0)); r.Set("attempts", 0.0); r.Set("sent", 0.0); r.Set("refused", 0.0); r.Set("dropped", 0.0); r.Set("queued", 0.0);
+			r.Set("inbox", new List<object>());
+			if (r.Bool("enabled", true)) { r.Set("status", "failed"); r.Set("error", "unavailable"); }
+			return null;
+		}
+		public override void Change(Rt rt, Rec r, Inst i) { }
+	}
+
 	// ============================================================ http
 
 	public class HttpObj { public double Rev = double.NaN; public int Token; public bool Enabled; }

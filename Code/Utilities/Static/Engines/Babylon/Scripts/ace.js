@@ -34,6 +34,7 @@
 		audio: ["play", "stop", "seek"],
 		animation: ["play", "stop", "seek"],
 		controller: ["haptic"],
+		capture: ["record", "stop", "snapshot"],
 		display: ["fullscreen", "capture"]
 	};
 

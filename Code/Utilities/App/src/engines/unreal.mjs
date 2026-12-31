@@ -13,10 +13,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const plugin = path.resolve(here, "..", "..", "runtime", "unreal", "AceLiberty");
 
 export const summary = "an Unreal Engine 5 code project (with the AceLiberty plugin), built, and runnable";
-export const flags = { "engine-path": "value", drive: "value", seconds: "value", headless: "switch", keep: "switch" };
+export const flags = { "engine-path": "value", drive: "value", seconds: "value", headless: "switch", keep: "switch", fresh: "switch" };
 export const usage = [
 	"-engine-path <UE root>   the Unreal Engine folder (default: the newest UE_5.* found, or $UE_ROOT)",
-	"-run options: -headless (no window; stops after 180 seconds unless -seconds says otherwise), -seconds <n> (0: no limit), -keep (keep saved data), -drive <drive.json>",
+	"-run options: -headless (no window; stops after 180 seconds unless -seconds says otherwise), -seconds <n> (0: no limit), -keep (a headless run starts clean unless this is given; a run with a window always keeps saved data), -fresh (start clean even with a window), -drive <drive.json>",
 	"TARGET gets project/ (the Unreal project) and game/ (game.json and its files)",
 ];
 
@@ -124,7 +124,7 @@ export async function run({ target, options }) {
 	const proj = path.join(outDir, "project", "AceDemo.uproject");
 	if (!fs.existsSync(proj)) throw new Error("nothing built here yet: " + proj);
 	const store = path.join(outDir, "storage");
-	if (!keep) fs.rmSync(store, { recursive: true, force: true });
+	if (options.fresh || (!windowed && !keep)) fs.rmSync(store, { recursive: true, force: true });
 	const log = path.join(outDir, "run.log");
 	const a = [proj, "-game", "-ace-game=" + path.join(outDir, "game", "game.json"), "-ace-storage=" + store, "-log", "-abslog=" + log, "-unattended", "-nosplash", "-NoVerifyGC",
 		...(windowed ? ["-windowed", "-resx=1280", "-resy=720"] : ["-nullrhi", "-nosound"])];
