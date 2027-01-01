@@ -126,7 +126,7 @@ In the ACE Liberty specification, `launch.engine` (§2.1.3) is the name the host
 Some components reach for something a machine may not have, and the specification lets a machine say so in the state. Every engine here carries these components, and reports what it cannot do:
 
 - **`capture`** (microphone, camera, screen): Babylon opens them in the browser (the browser asks the player), and records and takes pictures. Godot, Unity, Unreal and Roblox report `supported: false` and, when a `source` is asked for, `status: "failed"`, `error: "unsupported"`.
-- **`serial`** (serial ports, Bluetooth, USB, HID, MIDI): Babylon opens them where the browser has Web Serial, Web Bluetooth, WebUSB, WebHID and Web MIDI, and the player chooses the device; the others report `available: false`, `error: "unavailable"`. Only the choosing, the failures and the states have been tried: no device has been connected to it yet.
+- **`serial`** (serial ports, Bluetooth, USB, HID, MIDI): Babylon opens them where the browser has Web Serial, Web Bluetooth, WebUSB, WebHID and Web MIDI, and the player chooses the device; the others report `available: false`, `error: "unavailable"`.
 - **`listen`** (speech recognition): Babylon uses the browser's; the others report `supported: false`, `error: "unsupported"`.
 - Roblox also reports `speech`, `storage`, `command` and `socket` as unavailable.
 
@@ -151,7 +151,7 @@ Places the document names on the web (a model, a picture, a sound) are fetched w
 
 A cube texture (`cube: true`) may name six faces (`_px _py _pz _nx _ny _nz`), a Radiance `.hdr` panorama, or a Babylon `.env`. For Godot, Roblox, Unity and Unreal the last two are made into six PNG faces (the faces are 8-bit, the range beyond the screen's rolled off), because those engines read pictures only. Where each engine puts the sky:
 - **Godot:** a cube shader over the six faces.
-- **Roblox:** a `Sky`; its six faces go up by asset id, so each is a file for Tarmac to upload, named in the manifest as the source with the face's suffix (`<source>_px.png`). Not yet tried in Studio. Roblox has no clear colour to set, so a world with no sky shows the engine default.
+- **Roblox:** a `Sky`; its six faces go up by asset id, so each is a file for Tarmac to upload, named in the manifest as the source with the face's suffix (`<source>_px.png`). Roblox has no clear colour to set, so a world with no sky shows the engine default.
 - **Unity:** the built-in `Skybox/Cubemap` material (kept in every build).
 - **Unreal:** a box of six unlit faces round the view, which does not turn with it.
 

@@ -665,8 +665,9 @@
 
 		/*
 
-			Applies and clears one-shot command fields. Runs before the change
-			diff is taken, so a consumed field never registers as a change.
+			Applies and clears one-shot command fields. Runs after the changes
+			are applied (§2.1.2.6), so a consumed field never registers as
+			a change.
 
 		*/
 		consume: context => {

@@ -44,6 +44,11 @@ system, not a place.
 The distinction is the document's own: the tag marks a utility as part of the scene, and everything
 untagged is data that happens to be kept in the same file.
 
+A component whose type the host does not know (one newer than the host, or one that belongs to
+another host) is ignored in the same way: it has no effect and stays in the document as data, and
+its `state` says `supported: false`, so that a script can tell a component that is not acknowledged
+from one that is at rest.
+
 ##### 2.1.1.2 - Property Layout
 
 A component utility's properties field contains up to two data objects:
@@ -182,19 +187,23 @@ sole exception to the authority rule, and the complete set is:
 | animation | play, stop, seek |
 | controller | haptic |
 | display | fullscreen, capture |
+| capture | record, stop, snapshot |
 | query | (the whole component, when `continuous` is false) |
 
 No other field is consumable.
 
 ##### 2.1.2.5 - Simulation Stepping
 
-Physics advances in fixed steps of `world.data.step` seconds, never by a frame's measured
-duration. Time that passes between frames is carried over and spent in whole steps, with a limit on
-how many are taken in one frame so that a stall cannot compound.
+Physics advances in fixed steps of `world.data.step` seconds, never by a frame's measured duration.
+Time that passes between frames is carried over and spent in whole steps, with a limit on how many
+are taken in one frame so that a stall cannot compound. Each step is taken as §2.1.2.6 orders it:
+the `step` scripts run first, and what they changed reaches the bodies before the step is taken.
 
-The reason is reproducibility: the same document advanced the same number of frames produces the
-same state at any frame rate, which documents driven by the Dynamic Declarative Simulation Pipeline
-depend on, since an AI rewriting the simulation reference must be able to predict the effect.
+The reason is reproducibility: the same document, given the same inputs and advanced the same number
+of fixed steps, is in the same state at any frame rate, which documents driven by the Dynamic
+Declarative Simulation Pipeline depend on, since an AI rewriting the simulation reference must be
+able to predict the effect. This holds for physics and for `step` scripts. `update` scripts run once
+per frame, so what depends on them depends on how many frames there have been.
 
 ##### 2.1.2.6 - Order of a Frame
 
@@ -208,7 +217,11 @@ Each frame, in this order:
 6. Components update: a `character` (§2.2.5) moves before `query` components are answered, so a
    probe sees where the body now is.
 7. State is written back into the document.
-8. The frame is drawn, and the simulation advances by §2.1.2.5.
+8. The frame is drawn, and the simulation takes the fixed steps that the time since the last frame
+   owes (§2.1.2.5), one after another. Before each, the `step` scripts run, each seeing the output
+   of those before it and of the steps before; what they changed is applied and the consumables
+   cleared as in steps 3 to 5, and the bodies' state is written back as in step 7, so that each
+   step's scripts see the result of the last. Then the simulation advances one step.
 
 An entity's transform is established when it is made, not at step 5, since components made at step
 3 — collision bodies above all — are built from it.
@@ -288,14 +301,17 @@ rewrite the array in full.
 
 ##### 2.1.4.3 - Execution
 
-Scripts of the requested phase execute once per frame, in ascending `order`, then in document
-order among equal orders. Each script's output is applied before the next script executes, so a
-script observes the results of those preceding it in the same frame.
+Scripts of the requested phase execute once per frame (a `step` script, once for each fixed step
+that the time since the last frame owes, each before that step is taken, §2.1.2.6), in ascending
+`order`, then in document order among equal orders. Each script's output is applied before the next
+script executes, so a script observes the results of those preceding it in the same frame.
 
-After all scripts have executed, and before changes are applied, the runtime:
+After the scripts of a phase have executed (of the `step` phase, those of one fixed step), the
+runtime:
 
 1. Discards any content written to a `state` object or to the reserved entity (§2.1.3).
-2. Applies and then clears all consumable fields (§2.1.2.4).
+2. Applies the changes, then applies and clears all consumable fields (§2.1.2.4), in the order
+   of §2.1.2.6.
 3. Rewrites every `state` object and the reserved entity from what is currently the case.
 
 This ordering makes `override` safe: a script may replace the entire authored document without
@@ -676,7 +692,7 @@ document can tell by what is tagged `external` in it.
 
 ##### 2.1.7.4 - Fragments
 
-A document whose root entity has a `world` component (§2.2.22) is a game. One that has none is a
+A document that has a `world` component, where §2.2.22 puts it, is a game. One that has none is a
 *fragment*: an entity, or a set of them, written to be given to another game or to a platform, not
 to be run by itself. A fragment is a document like any other, with the same components and scripts.
 Whether a host accepts one, where it puts it, and what it takes as its origin are for the host to
@@ -706,7 +722,7 @@ Playback of named clips supplied by a mesh in the same entity, or by `source`.
 | weight | number | 1 | Blend weight when several animation components are active |
 | range | number | 600 | Metres. The clip is paused while the entity is switched off, behind the viewer or farther than this from it, and goes on from where it was when it is seen again |
 | look | object | — | `{ bone, neck, range, yaw, pitch, speed, clips }`. After the clip has set the frame's pose, the figure's head follows the camera. `bone` and `neck` are the ends of the names of the head and neck joints (`"head"`, `"neck"`). The way the figure faces is taken from its hips (across from joint `l thigh` to `r thigh`, turned a quarter, the sign chosen once from where the toes `l toe0` and `r toe0` lie from the feet `l foot` and `r foot`; a figure without thighs is read from its feet alone). Joints are brought up to date as the clip left them before they are read, and the turn is added to the clip's pose, so nothing builds up from frame to frame. The head is made to point at the viewer, not moved by an amount from the clip's pose (two clips hold the head differently, so a gaze that only added to the pose would jump when the clip changed): the direction is limited to `yaw` (sideways from the way the figure faces, radians, 1) and `pitch` (up or down, 0.5), eased at `speed` (4) per second, and 85% of the turn is made (the neck 40% of it, the head 60%), the share eased in and out as the viewer comes and goes. The axis of the head that points the way it faces is found once. A viewer farther than `range` metres (18), or nearly behind the figure, is not looked at, and the head returns to the clip's; with `clips` (a list of words), the figure looks only while the playing clip has one of them in its name (`["Idle"]`: a person who walks looks where they go) |
-| range | vec2 | — | Sub-range of the clip, in seconds |
+| segment | vec2 | — | The part of the clip that plays, `[from, to]` in seconds |
 | play | boolean | — | *Consumable.* |
 | stop | boolean | — | *Consumable.* |
 | seek | number | — | *Consumable.* |
@@ -1494,13 +1510,14 @@ Created by the runtime. See §2.1.3.
 
 #### 2.2.22 - world
 
-Scene-wide settings. Exactly one per document, in the root entity. Ignored elsewhere.
+Scene-wide settings. Exactly one per document, in the root entity or in an entity at the top of the
+document (a package directly in the root). Ignored elsewhere.
 
 **data**
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| gravity | vec3 | [0,-9.81,0] | Omit or set null to disable physics simulation entirely |
+| gravity | vec3 | [0,-9.81,0] | Set null to disable physics simulation entirely; omitted, it is the default |
 | background | color \| reference | [0,0,0,1] | Pure black (`#000000`) unless the document says otherwise, in every adapter: with no sky or colour given, or where a sky could not be made, what is behind everything is black, never an engine's default colour. A color, or `{ "texture": <path> }` referencing a cube texture, which becomes the sky and the environment. It follows the document: a patch that names another (already loaded) cube texture gives the world the other sky and light at once. The sky is scenery and never answers a query. A background with alpha zero shows nothing at all, which an augmented session needs (the camera passthrough shows wherever nothing is drawn); the same document on a screen shows black |
 | horizon | number | 1000 | Sky radius |
 | ambient | color | [0,0,0] | Ambient light contribution |
@@ -1511,7 +1528,7 @@ Scene-wide settings. Exactly one per document, in the root entity. Ignored elsew
 | substeps | integer | 1 | Physics solver substeps per step |
 | requires | string[] | [] | Required capabilities: "physics", "xr-vr", "xr-ar", "audio", "hands" |
 | physics | string | — | "character" asks for the collision support that `character` components (§2.2.5) need. A document names a capability, never an engine. Where it cannot be supplied, `character.state.available` is false, and the document should move itself as it would without it |
-| boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is the location of the game's shaders folder (§2.1.6.1), or `false` for none (default `assets/resources/shaders/`). `fonts` are loaded before the world is made, so text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts; it stays up to `warm` seconds more (6 if not given) while the shaders of everything that can be drawn are built, since otherwise each is built, with everything stopping, the first time its surface is seen. When `start` (a string) is given, the cover stays after the world is made and shows a button with that text, and goes when it is clicked (a page that has not been clicked cannot play sound, and a world that began without a click would be silent); `done` (default none) is shown over the button in place of `ready`. The status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number rounded down, such as `42%`) until the world is ready, then `ready` for good. When absent, the game just starts |
+| boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is the location of the game's shaders folder (§2.1.6.1), or `false` for none (default `assets/content/resources/shaders/`). `fonts` are loaded before the world is made, so text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts; it stays up to `warm` seconds more (6 if not given) while the shaders of everything that can be drawn are built, since otherwise each is built, with everything stopping, the first time its surface is seen. When `start` (a string) is given, the cover stays after the world is made and shows a button with that text, and goes when it is clicked (a page that has not been clicked cannot play sound, and a world that began without a click would be silent); `done` (default none) is shown over the button in place of `ready`. The status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number rounded down, such as `42%`) until the world is ready, then `ready` for good. When absent, the game just starts |
 | locked | boolean | false | Asks the host to put nothing of its own into the game, such as an avatar for each player (§2.1.7.3) |
 | origin | reference[] | — | An entity, named as a path, that the view is measured from. Where the world is far larger than a display's numbers can hold, every entity at the top of the document is drawn at its position *minus* that entity's, so what is near the viewer is drawn precisely wherever it is. Positions in the document are unchanged and kept at full precision. Absent, nothing is moved |
 
