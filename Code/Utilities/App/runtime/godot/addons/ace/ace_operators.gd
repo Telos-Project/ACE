@@ -821,6 +821,7 @@ func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 				"normal":
 					made.normal_enabled = true
 					made.normal_texture = texture
+					made.normal_scale = float(data.get("bump", 1.0))
 				"emissive":
 					made.emission_enabled = true
 					made.emission_texture = texture
@@ -853,7 +854,7 @@ func _apply_mix(runtime, instance: Dictionary, made: ShaderMaterial) -> void:
 	made.set_shader_parameter("tint", colour(data.get("color"), Color(1, 1, 1, 1)))
 	made.set_shader_parameter("rho", float(data.get("mixRho", 10.0)))
 	made.set_shader_parameter("roughness_value", float(data.get("roughness", 1.0)))
-	made.set_shader_parameter("normal_depth", float(data.get("bump", 0.5)) * 2.0)
+	made.set_shader_parameter("normal_depth", float(data.get("bump", 1.0)))
 
 	for slot in ["base", "mix", "normal"]:
 		var value = maps.get(slot)

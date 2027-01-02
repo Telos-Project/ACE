@@ -522,7 +522,7 @@ namespace Ace
 				if (bt != null) m.mainTexture = bt;
 				if (!unlit)
 				{
-					if (J.Get(maps, "normal") is string ns) { var nt = Tex.File(rt, ns, false, true); if (nt != null) { m.SetTexture("_BumpMap", nt); m.EnableKeyword("_NORMALMAP"); } }
+					if (J.Get(maps, "normal") is string ns) { var nt = Tex.File(rt, ns, false, true); if (nt != null) { m.SetTexture("_BumpMap", nt); m.SetFloat("_BumpScale", (float)(mr != null ? mr.Num("bump", 1) : 1)); m.EnableKeyword("_NORMALMAP"); } }
 				}
 			}
 			m.mainTextureScale = new Vector2(tiling.x * regionS.x, tiling.y * regionS.y);

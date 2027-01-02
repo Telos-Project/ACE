@@ -1,7 +1,7 @@
-// SOURCE is a game.json, or a folder that holds one, or the web address of a game.json: that is fetched into a folder of its own
+// SOURCE is the main file (any name: game.json is the usual one), or a folder that holds a game.json, or the web address of a main file: that is fetched into a folder of its own
 // (in the cache) and built from there. A game built from an address is taken to name its resources by address too, since nothing
 // else of it comes with it; the exporters fetch those as they do for any game.
-// A folder or a file: the game's root is the folder (the file's own folder, for a file): the files
+// Only a folder has to be named by what is in it, so it must hold game.json. The game's root is the folder (the file's own folder, for a file): the files
 // the document names sit beside it.
 import fs from "node:fs";
 import path from "node:path";
@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import { cacheDir } from "./cache.mjs";
 
 export async function resolveSource(source) {
-	if (!source) throw new Error("no source given (a game.json, the folder that holds it, or its web address)");
+	if (!source) throw new Error("no source given (the main file, a folder that holds a game.json, or the address of a main file)");
 	if (/^https?:\/\//i.test(source)) {
 		const res = await fetch(source, { redirect: "follow", headers: { "User-Agent": "ACE-adapter-deps/1.0" } });
 		if (!res.ok) throw new Error(source + ": HTTP " + res.status);
@@ -24,7 +24,7 @@ export async function resolveSource(source) {
 	if (!fs.existsSync(p)) throw new Error("source not found: " + p);
 	if (fs.statSync(p).isDirectory()) {
 		const doc = path.join(p, "game.json");
-		if (!fs.existsSync(doc)) throw new Error("no game.json in " + p);
+		if (!fs.existsSync(doc)) throw new Error("no game.json in " + p + " (a folder needs one; or name the main file itself)");
 		return { root: p, doc };
 	}
 	return { root: path.dirname(p), doc: p };

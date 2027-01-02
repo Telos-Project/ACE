@@ -1154,6 +1154,7 @@ opaque white material is used. Materials are shared across entities by reference
 | offset | vec2 | [0,0] | |
 | maps | object | — | `{ base, normal, metallic, roughness, emissive, occlusion, mix }`. `mix` is a second picture (a location string only) that takes the place of `base` high on a mesh and passes into it lower down, by the height of each point in the world (§ below `mixRho`) |
 | mixRho | number | 10 | With `maps.mix`: the mix picture is all there is down to a quarter of `mixRho` below the height of the mesh's own origin, and has passed into `base` altogether by one and seven tenths of it below that. For the grass on the top of a floating island and the rock under it, with no line between. The pictures are laid by where each point is (the mesh's own `uvs`), so they do not stretch with the shape; the height is read in the world, not from the vertices' colours (which a mesh with alpha would draw translucent) |
+| bump | number | 1 | The strength of `maps.normal`: 1 is the picture as it is, less is flatter, more is steeper |
 | target | string | — | Named material slot of a loaded model to override |
 | shader | string | — | The name of a shader (§2.1.6) that draws the mesh in place of the host's own material. The shader is the game's own, with an implementation for each interface it is to run on |
 | uniforms | object | — | Name to value: the values the shader reads, set by the name the shader's manifest gives them (`interface.uniforms`, §2.1.6.2). The pictures of `maps` are bound as the manifest's `samplers`, by their names in `maps` |

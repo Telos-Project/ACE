@@ -13,7 +13,7 @@ const HELP = `telos-ace — builds an ACE Liberty game for an engine, and runs i
   npx telos-ace ENGINE -edit TARGET [flags]      open what was built in TARGET in the engine's editor
 
 ENGINE   ${ENGINES.join(" | ")}
-SOURCE   a game.json, or a folder that holds one (the files it names sit beside it)
+SOURCE   the main file (any name), or a folder that holds a game.json (the files it names sit beside it), or the web address of a main file
 TARGET   the folder to build into
 
 Flags start with one dash.
