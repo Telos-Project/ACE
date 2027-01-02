@@ -262,10 +262,19 @@ public:
 	bool bCollect = true;
 	void Collect();
 
+	/** What kind of host this is (spec 2.1.7), and whether what the host adds may be trusted (2.1.7.2). A game in Unreal has everything in it to itself. */
+	bool bDependent = false, bTrustExternal = false, bTrustRead = false;
+	/** What `launch` says, as text: fixed for the run, and put back after each script (2.1.3). */
+	FString LaunchText;
+	void KeepLaunch();
+	bool Foreign(const TArray<FString>& Tags) const;
+	bool Trusts();
+	TSet<FString> KnownTypes;
+
 private:
 	void ReadKeys();
 	void WriteReserved(double Dt);
-	bool Walk(const FObj& ParentPkgs, const FString& Key, TArray<FString> BasePath, FAceEnt* Parent);
+	bool Walk(const FObj& ParentPkgs, const FString& Key, TArray<FString> BasePath, FAceEnt* Parent, bool bHidden = false, bool bExternal = false);
 	void Locate(const FString& Location, const FString& Key, const FObj& Into);
 	void Reconcile();
 	void Entity(FAceEnt* E);

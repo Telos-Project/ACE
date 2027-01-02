@@ -34,7 +34,7 @@ struct FAceScripts::FImpl
 	UAceSubsystem& Rt;
 	JSRuntime* Run = nullptr;
 	JSContext* Ctx = nullptr;
-	JSValue FnParse = JS_UNDEFINED, FnStr = JS_UNDEFINED, FnMerge = JS_UNDEFINED;
+	JSValue FnParse = JS_UNDEFINED, FnStr = JS_UNDEFINED, FnMerge = JS_UNDEFINED, FnLaunch = JS_UNDEFINED;
 	JSValue Kept = JS_UNDEFINED;
 	TMap<FString, TPair<FString, JSValue>> Compiled;
 
@@ -100,6 +100,7 @@ FAceScripts::FAceScripts(UAceSubsystem& Rt) : Impl(MakeUnique<FImpl>(Rt))
 		"  for (var k in p) { var v = p[k]; if (v === null) { delete t[k]; continue; }"
 		"    if (typeof v === 'object' && !Array.isArray(v)) { if (typeof t[k] !== 'object' || t[k] === null || Array.isArray(t[k])) t[k] = {}; merge(t[k], v); } else t[k] = v; }"
 		"  return t; };"
+		"globalThis.__launch = function(s, l) { var p = s.packages = s.packages || {}; var e = p.engine = p.engine || {}; var o = e.properties = e.properties || {}; var m = o.meta = o.meta || {}; var t = m.state = m.state || {}; t.launch = l; };"
 		"globalThis.console = { log: __say_log, info: __say_log, debug: __say_log, warn: __say_warn, error: __say_error };";
 	JSValue R = JS_Eval(Impl->Ctx, Boot, strlen(Boot), "<boot>", JS_EVAL_TYPE_GLOBAL);
 	JS_FreeValue(Impl->Ctx, R);
@@ -107,6 +108,7 @@ FAceScripts::FAceScripts(UAceSubsystem& Rt) : Impl(MakeUnique<FImpl>(Rt))
 	Impl->FnParse = JS_GetPropertyStr(Impl->Ctx, G, "__parse");
 	Impl->FnStr = JS_GetPropertyStr(Impl->Ctx, G, "__str");
 	Impl->FnMerge = JS_GetPropertyStr(Impl->Ctx, G, "__merge");
+	Impl->FnLaunch = JS_GetPropertyStr(Impl->Ctx, G, "__launch");
 	JS_FreeValue(Impl->Ctx, G);
 }
 
@@ -115,7 +117,7 @@ FAceScripts::~FAceScripts()
 	if (!Impl->Ctx) return;
 	for (auto& KV : Impl->Compiled) JS_FreeValue(Impl->Ctx, KV.Value.Value);
 	JS_FreeValue(Impl->Ctx, Impl->Kept);
-	JS_FreeValue(Impl->Ctx, Impl->FnParse); JS_FreeValue(Impl->Ctx, Impl->FnStr); JS_FreeValue(Impl->Ctx, Impl->FnMerge);
+	JS_FreeValue(Impl->Ctx, Impl->FnParse); JS_FreeValue(Impl->Ctx, Impl->FnStr); JS_FreeValue(Impl->Ctx, Impl->FnMerge); JS_FreeValue(Impl->Ctx, Impl->FnLaunch);
 	JS_FreeContext(Impl->Ctx);
 	JS_FreeRuntime(Impl->Run);
 }
@@ -141,6 +143,20 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 	auto Lap = [&](const TCHAR* K) { double T = FPlatformTime::Seconds(); Rt.Prof.FindOrAdd(K) += (T - Lap0) * 1000.0; Lap0 = T; };
 	TArray<ANSICHAR> Text; bool Dirty = true, HaveText = false;
 	JSValue State = JS_UNDEFINED; bool HaveState = false;
+	// what `launch` says is fixed for the run (2.1.3): put back as it was in the document, and in the mirror a script was given, after each script
+	auto Keep = [&]()
+	{
+		Rt.KeepLaunch();
+		if (HaveState && !Rt.LaunchText.IsEmpty())
+		{
+			JSValue S = Impl->Str(Rt.LaunchText);
+			JSValue Lv = JS_Call(Ctx, Impl->FnParse, JS_UNDEFINED, 1, &S);
+			JS_FreeValue(Ctx, S);
+			JSValue Largs[2] = { State, Lv };
+			JSValue M = JS_Call(Ctx, Impl->FnLaunch, JS_UNDEFINED, 2, Largs);
+			JS_FreeValue(Ctx, M); JS_FreeValue(Ctx, Lv);
+		}
+	};
 	if (Again && !JS_IsUndefined(Impl->Kept)) { State = JS_DupValue(Ctx, Impl->Kept); HaveState = true; }
 
 	for (FAceRec* Sp : Scripts)
@@ -180,6 +196,7 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 			if (JS_IsString(Ret)) PatchText = Impl->ToStr(Ret);
 			else if (!JS_IsUndefined(Ret) && !JS_IsNull(Ret)) { JSValue S = JS_Call(Ctx, Impl->FnStr, JS_UNDEFINED, 1, &Ret); PatchText = Impl->ToStr(S); JS_FreeValue(Ctx, S); }
 			JS_FreeValue(Ctx, Ret);
+			Keep();
 			Lap(TEXT("js.ret"));
 			bool Structural = true;
 			if (!PatchText.IsEmpty())
@@ -208,6 +225,7 @@ void FAceScripts::Run(const FString& Phase, bool Again)
 							JS_FreeValue(Ctx, M); JS_FreeValue(Ctx, Pv);
 						}
 					}
+					Keep();
 					Dirty = true;
 					Lap(TEXT("js.patch"));
 					if (Structural) Rt.Collect();

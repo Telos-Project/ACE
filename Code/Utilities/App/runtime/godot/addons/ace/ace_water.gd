@@ -9,7 +9,7 @@ func create(runtime, instance: Dictionary) -> Dictionary:
 	var data: Dictionary = instance["data"]
 	var holder: Node3D = runtime.node_for(instance["entity"])
 	var size = data.get("size") if data.get("size") is Array else [40000, 40000]
-	var held = runtime.shaders.role(runtime, "ace.water")
+	var held = runtime.shaders.chosen(runtime, data, "ace.water")
 	var object = {"holder": holder, "sheets": [], "report": held["report"], "textures": {}}
 
 	if held["shader"] == null:
@@ -92,6 +92,7 @@ func create(runtime, instance: Dictionary) -> Dictionary:
 	var sea = MeshInstance3D.new()
 	sea.name = "water"
 	sea.mesh = plane
+	runtime.shaders.give(material, data)
 	sea.material_override = material
 	sea.extra_cull_margin = 16384.0
 	sea.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

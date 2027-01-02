@@ -22,6 +22,9 @@
 	const TAG = "telos-ace";
 	const RESERVED = "engine";
 
+	/* the components that run code or reach beyond the scene: not acknowledged on what the host adds, unless `launch.trustExternal` (§2.1.7.2) */
+	const DANGEROUS = ["script", "capture", "command", "http", "listen", "serial", "socket", "speech", "storage"];
+
 	/*
 
 		Fields the engine is permitted to write to a data object. This is the
@@ -51,6 +54,11 @@
 		TAG,
 		RESERVED,
 		CONSUMABLE,
+
+		/* What kind of host this is (§2.1.7): a browser gives the game everything in it, so it is independent. */
+		host: {
+			dependent: false
+		},
 
 		/*
 
@@ -323,7 +331,64 @@
 				return result === null ? parent : result;
 			};
 
-			const walk = (pkg, path, inherited, reserved, inner, parentKey) => {
+			/* §2.1.7.1: a thing tagged for one kind of host is not acknowledged on the other, and one tagged for both on neither */
+			const dependent = ace.host.dependent === true;
+			const foreign = tags => {
+
+				let only = tags.includes("dependent"), never = tags.includes("independent");
+
+				return (only && never) || (only && !dependent) || (never && dependent);
+			};
+
+			/* §2.2.22: whether what the host adds is trusted is what the document said when it was loaded (the `world`'s `trustExternal`), and is not read again */
+			if(context.trustExternal === undefined) {
+
+				context.trustExternal = false;
+
+				/* the `world` of §2.2.22: in the root entity or in a package directly in the root, the first one found; not one a tag hides */
+				const world = utilities => {
+
+					for(const name in (isObject(utilities) ? utilities : { })) {
+
+						const node = utilities[name];
+						const props = isObject(node) ? node.properties : null;
+
+						if(isObject(props) && Array.isArray(props.tags) && props.tags.includes(TAG) && props.tags.includes("world"))
+							return props;
+					}
+
+					return null;
+				};
+
+				let found = isObject(doc) ? world(doc.utilities) : null;
+
+				if(found === null && isObject(doc) && isObject(doc.packages))
+					for(const key in doc.packages) {
+
+						const pkg = doc.packages[key];
+
+						if(key === "engine" || key === "external" || !isObject(pkg))
+							continue;
+
+						const meta = isObject(pkg.properties) && isObject(pkg.properties.meta) ? pkg.properties.meta : { };
+
+						if(foreign(Array.isArray(meta.tags) ? meta.tags : [ ]))
+							continue;
+
+						found = world(pkg.utilities);
+
+						if(found !== null)
+							break;
+					}
+
+				context.trustExternal = found !== null && isObject(found.data) && found.data.trustExternal === true;
+			}
+
+			/* §2.1.7.2: what a host adds is its own, and a document that brings a package of that name has it discarded on load */
+			if(!dependent && isObject(doc) && isObject(doc.packages) && "external" in doc.packages)
+				delete doc.packages.external;
+
+			const walk = (pkg, path, inherited, reserved, inner, parentKey, hidden, external) => {
 
 				/* a package that arrived from a location, and stands in the document as any other does (§2.7): while it does, the location is named */
 				if(context != null && context.located != null && isObject(pkg) && context.located.has(pkg))
@@ -361,6 +426,11 @@
 				let props = inherit(inherited, pkg.properties);
 				let meta = isObject(pkg.properties?.meta) ?
 					pkg.properties.meta : { };
+
+				let ownTags = Array.isArray(meta.tags) ? meta.tags : [];
+
+				hidden = hidden === true || foreign(ownTags);
+				external = external === true || ownTags.includes("external");
 
 				let key = "[" + inner + "]";
 				let ownKeyOf = key;
@@ -410,6 +480,13 @@
 						return;
 					}
 
+					/* a thing not acknowledged here is a utility without the tag (§2.1.1.1): still in the document, and not a component */
+					if(hidden || foreign(tags))
+						return;
+
+					if((external || tags.includes("external")) && DANGEROUS.includes(type) && context.trustExternal !== true)
+						return;
+
 					components.push({
 						kind: "component",
 						type,
@@ -458,7 +535,9 @@
 						props,
 						reserved || (path.length === 0 && key === RESERVED),
 						inner.length > 0 ? inner + "," + quote(key) : quote(key),
-						path.length > 0 ? ownKeyOf : null
+						path.length > 0 ? ownKeyOf : null,
+						hidden,
+						external
 					);
 				});
 			};
@@ -587,6 +666,20 @@
 			run, so that script writes to a state object are discarded.
 
 		*/
+		/* What `launch` says is fixed for the run (§2.1.3): put back as it was, after each script. */
+		keepLaunch: context => {
+
+			if(context == null || context.launch == null || !isObject(context.data))
+				return;
+
+			const into = (holder, name) => isObject(holder[name]) ? holder[name] : (holder[name] = { });
+
+			let packages = into(context.data, "packages");
+			let state = into(into(into(into(packages, RESERVED), "properties"), "meta"), "state");
+
+			state.launch = clone(context.launch);
+		},
+
 		setState: (context, target, state) => {
 
 			let key = typeof target === "string" ?
@@ -1070,6 +1163,8 @@
 
 				} catch(error) {
 
+					ace.keepLaunch(context);
+
 					ace.setState(context, record, {
 						error: error.message,
 						runs: compiled.runs,
@@ -1080,6 +1175,8 @@
 				}
 
 				compiled.runs++;
+
+				ace.keepLaunch(context);
 
 				ace.setState(context, record, {
 					error: null,
@@ -1118,6 +1215,8 @@
 					ace.merge(context.data, parsed);
 
 				serial = null;
+
+				ace.keepLaunch(context);
 
 				/* The document changed underneath us; re-resolve for the next script, unless the change cannot be to one. */
 				if(outputMode === "override" || touchesScripts(parsed, context.data)) {
@@ -1240,6 +1339,8 @@
 
 					if(context.registry[record.type] == null) {
 
+						/* §2.1.1.1: a type this host does not know has no effect, and says so */
+						ace.setState(context, record, { supported: false });
 						context.errors.push({
 							type: record.type,
 							hook: "onCreate",

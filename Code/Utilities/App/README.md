@@ -14,7 +14,7 @@ npx telos-ace ENGINE -edit TARGET [flags]
 | Part | Meaning |
 |---|---|
 | `ENGINE` | `babylon`, `godot`, `roblox`, `unity` or `unreal` |
-| `SOURCE` | A `game.json`, or a folder that holds one. The game's root is that folder (the file's own folder, for a file): the files the document names sit beside it |
+| `SOURCE` | The main file of the game (any name; `game.json` is the usual one), or a folder that holds a `game.json` (a folder must, since it is found by that name), or the web address of a main file. The game's root is the folder (the file's own folder, for a file): the files the document names sit beside it. A game given by address has nothing beside it, so it should name its resources by address |
 | `TARGET` | The folder to build into |
 | `-run` | In place of `SOURCE`: run what was built in `TARGET` instead of building |
 | `-edit` | In place of `SOURCE`: open what was built in `TARGET` in the engine's editor instead of building (not for Babylon, which builds plain files) |

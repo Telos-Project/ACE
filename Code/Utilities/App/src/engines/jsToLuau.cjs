@@ -585,6 +585,9 @@ class Translator {
 
 			if(host.name === "Math" && name === "random") return "math.random()";
 
+			if(host.name === "console" && ["log", "info", "debug", "warn", "error"].includes(name))
+				return "_js_console(\"" + (name === "warn" || name === "error" ? name : "log") + "\", {" + args.join(", ") + "})";
+
 			if(host.name === "JSON" && name === "parse")
 				return "HttpService:JSONDecode(" + args[0] + ")";
 
@@ -676,7 +679,7 @@ const HELPERS = `
 -- declarations are not hoisted the way a JavaScript function
 -- declaration is, and _js_add calling _js_text, which is written
 -- later in this same file, needs that to be true.
-local _js_truthy, _js_or, _js_and, _js_nullish, _js_isArray, _js_get, _js_put, _js_erase, _js_has, _js_len, _js_add, _js_text, _js_mod, _js_typeof, _js_keys, _js_values, _js_assign, _js_push, _js_pop, _js_shift, _js_indexOf, _js_join, _js_slice, _js_concat, _js_fixed, _js_split, _js_map, _js_filter, _js_some, _js_every, _js_find, _js_findIndex, _js_sort, _js_reverse, _js_reduce, _js_hypot
+local _js_truthy, _js_or, _js_and, _js_nullish, _js_isArray, _js_get, _js_put, _js_erase, _js_has, _js_len, _js_add, _js_text, _js_mod, _js_typeof, _js_keys, _js_values, _js_assign, _js_push, _js_pop, _js_shift, _js_indexOf, _js_join, _js_slice, _js_concat, _js_fixed, _js_split, _js_map, _js_filter, _js_some, _js_every, _js_find, _js_findIndex, _js_sort, _js_reverse, _js_reduce, _js_hypot, _js_console
 
 
 _js_truthy = function(v)
@@ -1162,6 +1165,26 @@ _js_hypot = function(parts)
 		total += v * v
 	end
 	return math.sqrt(total)
+end
+
+
+_js_console = function(level, parts)
+	local words = {}
+	for _, v in ipairs(parts) do
+		if typeof(v) == "string" then
+			table.insert(words, v)
+		else
+			local ok, text = pcall(function() return HttpService:JSONEncode(v) end)
+			table.insert(words, if ok then text else tostring(v))
+		end
+	end
+	local line = "[script] " .. table.concat(words, " ")
+	if level == "log" then
+		print(line)
+	else
+		warn(line)
+	end
+	return nil
 end
 `;
 

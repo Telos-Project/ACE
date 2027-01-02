@@ -576,14 +576,23 @@ const build = async (options, log) => {
 	// asking them to agree on an encoding neither of them owns.
 	let scriptIndex = {};
 
-	scripts.forEach(({ path: scriptPath, id: inheritedId, node }) => {
+	// 2.1.4.6: a helper is not run; its code goes before that of every other script of its language, in the order of the helpers (order, then document order)
+	const languageOf = node => String(node.properties?.data?.language || "js").toLowerCase();
+	const helperList = scripts.filter(entry => entry.node.properties?.data?.helper === true)
+		.map((entry, index) => ({ entry, index }))
+		.sort((a, b) => ((a.entry.node.properties?.data?.order || 0) - (b.entry.node.properties?.data?.order || 0)) || (a.index - b.index))
+		.map(item => item.entry.node);
+
+	scripts.filter(entry => entry.node.properties?.data?.helper !== true).forEach(({ path: scriptPath, id: inheritedId, node }) => {
 
 		let id = identityOf(scriptPath, inheritedId);
 		let fileName = id.replace(/[^A-Za-z0-9]/g, "_") + ".luau";
 
 		scriptIndex[id] = fileName.replace(/\.luau$/, "");
 
-		let language = String(node.properties?.data?.language || "").toLowerCase();
+		let language = languageOf(node);
+		let source = helperList.filter(helper => languageOf(helper) === language)
+			.map(helper => helper.content).concat([node.content]).join("\n");
 
 		let body;
 		let helpers = "";
@@ -592,7 +601,7 @@ const build = async (options, log) => {
 
 			try {
 
-				let translated = jsToLuau.translate(node.content);
+				let translated = jsToLuau.translate(source);
 
 				body = translated.body.split("\n")
 					.map(line => line === "" ? "" : "\t\t\t" + line).join("\n");
@@ -609,9 +618,9 @@ const build = async (options, log) => {
 				) + ")";
 			}
 
-		} else if(language === "" || language === "lua" || language === "luau") {
+		} else if(language === "lua" || language === "luau") {
 
-			body = node.content.split("\n").map(line => "\t\t\t" + line).join("\n");
+			body = source.split("\n").map(line => "\t\t\t" + line).join("\n");
 
 		} else {
 

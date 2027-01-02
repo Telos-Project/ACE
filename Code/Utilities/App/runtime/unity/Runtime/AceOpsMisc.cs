@@ -103,7 +103,7 @@ namespace Ace
 			go.transform.SetParent(rt.GoOf(r.Ent).transform, false);
 			var ps = go.AddComponent<ParticleSystem>();
 			var rend = go.GetComponent<ParticleSystemRenderer>();
-			string blend = r.Str("blend", "alpha");
+			string blend = r.Str("blend", "add");
 			var sh = Shader.Find(blend == "add" ? "Legacy Shaders/Particles/Additive" : "Legacy Shaders/Particles/Alpha Blended") ?? Shader.Find("Sprites/Default");
 			var m = new Material(sh);
 			foreach (var s in r.Sources()) { var t = Tex.File(rt, s, false); if (t != null) { m.mainTexture = t; break; } }
@@ -117,18 +117,42 @@ namespace Ace
 		static void Apply(Rec r, ParticleSystem ps)
 		{
 			var main = ps.main;
-			main.maxParticles = (int)r.Num("capacity", 100);
-			var life = Range(J.Get(r.Data, "life"), 1, 2); main.startLifetime = new ParticleSystem.MinMaxCurve(life.x, life.y);
-			var sp = Range(J.Get(r.Data, "speed"), 1, 2); main.startSpeed = new ParticleSystem.MinMaxCurve(sp.x, sp.y);
-			var sz = Range(J.Get(r.Data, "size"), 0.2f, 0.5f); main.startSize = new ParticleSystem.MinMaxCurve(sz.x, sz.y);
+			main.maxParticles = (int)r.Num("capacity", 300);
+			var life = Range(J.Get(r.Data, "life"), 0.5f, 1.2f); main.startLifetime = new ParticleSystem.MinMaxCurve(life.x, life.y);
+			var sp = Range(J.Get(r.Data, "speed"), 1, 3); main.startSpeed = new ParticleSystem.MinMaxCurve(sp.x, sp.y);
+			var sz = Range(J.Get(r.Data, "size"), 0.5f, 1.5f); main.startSize = new ParticleSystem.MinMaxCurve(sz.x, sz.y);
 			main.startColor = new ParticleSystem.MinMaxGradient(Cv.C(J.Get(r.Data, "color"), Color.white), Cv.C(J.Get(r.Data, "color2"), Color.white));
-			main.simulationSpace = ParticleSystemSimulationSpace.World;
+			// 2.2.14: `local` moves the particles with the entity; `timeScale` is the simulation seconds per frame (0.016 is real time)
+			main.simulationSpace = r.Bool("local", false) ? ParticleSystemSimulationSpace.Local : ParticleSystemSimulationSpace.World;
+			main.simulationSpeed = (float)Math.Max(0.0001, r.Num("timeScale", 0.016) / 0.016);
 			main.loop = true;
 			var g = J.Vec3(r.Data, "gravity", new double[] { 0, 0, 0 });
 			var f = ps.forceOverLifetime; f.enabled = true; f.space = ParticleSystemSimulationSpace.World;
 			f.x = (float)g[0]; f.y = (float)g[1]; f.z = -(float)g[2];
-			var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Sphere; sh.radius = (float)r.Num("radius", 0.3);
-			var em = ps.emission; em.enabled = true; em.rateOverTime = r.Bool("emitting", true) ? (float)r.Num("rate", 10) : 0f;
+			// born in a box of half-side `radius`; launched in directions spread about `direction` (up, if none is given), at the launch speed
+			double rad = r.Num("radius", 0.2), spread = r.Num("spread", 1);
+			var sh = ps.shape; sh.shapeType = ParticleSystemShapeType.Box; sh.scale = new Vector3((float)(rad * 2), (float)(rad * 2), (float)(rad * 2));
+			var dir = J.Vec3(r.Data, "direction", null);
+			double mean = (sp.x + sp.y) / 2, cx = dir != null ? dir[0] : 0, cy = dir != null ? dir[1] : spread, cz = dir != null ? -dir[2] : 0;
+			main.startSpeed = 0f;
+			var vel = ps.velocityOverLifetime; vel.enabled = true; vel.space = ParticleSystemSimulationSpace.World;
+			vel.x = new ParticleSystem.MinMaxCurve((float)((cx - spread) * mean), (float)((cx + spread) * mean));
+			vel.y = new ParticleSystem.MinMaxCurve((float)((cy - spread * 0.4) * mean), (float)((cy + spread * 0.4) * mean));
+			vel.z = new ParticleSystem.MinMaxCurve((float)((cz - spread) * mean), (float)((cz + spread) * mean));
+			// the colour at death: the colour at birth is carried over the life to it
+			var fade = J.Get(r.Data, "fade");
+			var col = ps.colorOverLifetime;
+			if (fade != null)
+			{
+				var born = Cv.C(J.Get(r.Data, "color"), Color.white); var to = Cv.C(fade, Color.clear);
+				Func<float, float, float> ratio = (a, b) => a > 0.001f ? Mathf.Clamp01(b / a) : 0f;
+				var end = new Color(ratio(born.r, to.r), ratio(born.g, to.g), ratio(born.b, to.b), ratio(born.a, to.a));
+				var gr = new Gradient();
+				gr.SetKeys(new[] { new GradientColorKey(Color.white, 0), new GradientColorKey(end, 1) }, new[] { new GradientAlphaKey(1, 0), new GradientAlphaKey(end.a, 1) });
+				col.enabled = true; col.color = new ParticleSystem.MinMaxGradient(gr);
+			}
+			else col.enabled = false;
+			var em = ps.emission; em.enabled = true; em.rateOverTime = r.Bool("emitting", true) ? (float)r.Num("rate", 60) : 0f;
 			if (r.Bool("emitting", true)) { if (!ps.isPlaying) ps.Play(); } else if (ps.isPlaying) ps.Stop(false, ParticleSystemStopBehavior.StopEmitting);
 		}
 		public override void Change(Rt rt, Rec r, Inst i) { Apply(r, (ParticleSystem)i.Obj); }
@@ -357,13 +381,19 @@ namespace Ace
 			{
 				string path = rt.Resolve(url);
 				string clean = Path.GetFullPath(path).Replace('\\', '/');
-				if (File.Exists(clean)) { body = File.ReadAllText(clean); code = 200; status = "complete"; }
+				if (File.Exists(clean)) { body = r.Str("responseEncoding", "text") == "base64" ? Convert.ToBase64String(File.ReadAllBytes(clean)) : File.ReadAllText(clean); code = 200; status = "complete"; }
 				else { code = 404; body = ""; status = "complete"; }
 			}
 			else
 			{
 				var req = new UnityWebRequest(full, method);
-				if (method != "GET" && method != "HEAD" && r.Has("body")) req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(r.Str("body", "")));
+				if (method != "GET" && method != "HEAD" && r.Has("body"))
+				{
+					// `bodyEncoding`: text is sent as UTF-8, base64 is decoded and its bytes are sent (2.3.3)
+					byte[] bytes; try { bytes = r.Str("bodyEncoding", "text") == "base64" ? Convert.FromBase64String(r.Str("body", "")) : Encoding.UTF8.GetBytes(r.Str("body", "")); } catch (FormatException) { bytes = new byte[0]; }
+					req.uploadHandler = new UploadHandlerRaw(bytes);
+				}
+				if (r.Str("redirect", "follow") == "manual") req.redirectLimit = 0;
 				req.downloadHandler = new DownloadHandlerBuffer();
 				req.timeout = (int)r.Num("timeout", 30);
 				var hd = J.Obj(r.Data, "headers");
@@ -371,7 +401,7 @@ namespace Ace
 				yield return req.SendWebRequest();
 				if (req.result == UnityWebRequest.Result.ConnectionError) { error = "network"; }
 				else if (req.result == UnityWebRequest.Result.DataProcessingError && req.responseCode == 0) { error = "invalid"; }
-				else { code = (int)req.responseCode; body = req.downloadHandler.text; status = "complete"; var hs = req.GetResponseHeaders(); if (hs != null) foreach (var kv in hs) headers[kv.Key.ToLowerInvariant()] = kv.Value; }
+				else { code = (int)req.responseCode; body = r.Str("responseEncoding", "text") == "base64" ? Convert.ToBase64String(req.downloadHandler.data ?? new byte[0]) : req.downloadHandler.text; status = "complete"; var hs = req.GetResponseHeaders(); if (hs != null) foreach (var kv in hs) headers[kv.Key.ToLowerInvariant()] = kv.Value; }
 				req.Dispose();
 			}
 			if (token != o.Token) yield break;

@@ -17,6 +17,16 @@ local AceDocument = {}
 
 AceDocument.TAG = "telos-ace"
 AceDocument.RESERVED = "engine"
+-- What a dependent host puts into the game lives under a package of this name
+-- in the root (spec 2.1.7.2).
+AceDocument.EXTERNAL = "external"
+
+-- The components that run code or reach beyond the scene: not acknowledged on
+-- what the host adds, unless the game trusts it (spec 2.1.7.2).
+AceDocument.DANGEROUS = {
+	script = true, capture = true, command = true, http = true, listen = true,
+	serial = true, socket = true, speech = true, storage = true,
+}
 
 -- Fields the engine may write to a data object. The sole exception to the
 -- authority rule; see standard section 2.2.4.
@@ -30,6 +40,113 @@ AceDocument.CONSUMABLE = {
 }
 
 export type Json = { [string]: any } | { any } | string | number | boolean | nil
+
+-- What kind of host this is (spec 2.1.7), and whether what it adds is trusted
+-- (2.1.7.2).
+export type Host = { dependent: boolean, trust: boolean }
+
+local function hasTag(tags: any, wanted: string): boolean
+
+	if type(tags) ~= "table" then
+		return false
+	end
+
+	for _, entry in ipairs(tags :: { any }) do
+
+		if entry == wanted then
+			return true
+		end
+	end
+
+	return false
+end
+
+AceDocument.hasTag = hasTag
+
+-- A thing tagged for one kind of host is not acknowledged on the other; one
+-- tagged for both is acknowledged nowhere (spec 2.1.7.1).
+function AceDocument.foreign(tags: any, dependent: boolean): boolean
+
+	local only = hasTag(tags, "dependent")
+	local never = hasTag(tags, "independent")
+
+	if only and never then
+		return true
+	end
+
+	if only and not dependent then
+		return true
+	end
+
+	return never and dependent
+end
+
+local function worldIn(utilities: any): any
+
+	if type(utilities) ~= "table" then
+		return nil
+	end
+
+	for _, utility in pairs(utilities :: { [string]: any }) do
+
+		if type(utility) == "table" and type(utility.properties) == "table" then
+
+			local tags = utility.properties.tags
+
+			if hasTag(tags, AceDocument.TAG) and hasTag(tags, "world") then
+				return utility.properties
+			end
+		end
+	end
+
+	return nil
+end
+
+-- The `world` of spec 2.2.22: in the root entity or in a package directly in
+-- the root; not one a tag hides. Its properties, or nil.
+function AceDocument.world(doc: any, dependent: boolean): any
+
+	if type(doc) ~= "table" then
+		return nil
+	end
+
+	local found: any = worldIn(doc.utilities)
+
+	if found == nil and type(doc.packages) == "table" then
+
+		for key, pkg in pairs(doc.packages :: { [string]: any }) do
+
+			if key ~= AceDocument.RESERVED and key ~= AceDocument.EXTERNAL and type(pkg) == "table" then
+
+				local meta: any = {}
+
+				if type(pkg.properties) == "table" and type(pkg.properties.meta) == "table" then
+					meta = pkg.properties.meta
+				end
+
+				if not AceDocument.foreign(meta.tags, dependent) then
+
+					found = worldIn(pkg.utilities)
+
+					if found ~= nil then
+						break
+					end
+				end
+			end
+		end
+	end
+
+	return found
+end
+
+-- Whether what the host adds is trusted is what the document said as it was
+-- loaded: the `trustExternal` of its `world`. Read once, not again.
+function AceDocument.trusts(doc: any, dependent: boolean): boolean
+
+	local found: any = AceDocument.world(doc, dependent)
+
+	return found ~= nil and type(found.data) == "table" and found.data.trustExternal == true
+end
 
 local function isArray(value: any): boolean
 
@@ -314,14 +431,17 @@ end
 -- the document for scripts to read. A package with no component anywhere
 -- beneath it is not part of the scene, and is marked so that no node is built
 -- for it.
-function AceDocument.collect(doc: any): Collected
+function AceDocument.collect(doc: any, host: Host?): Collected
+
+	local dependent = host == nil or host.dependent
+	local trust = host ~= nil and host.trust
 
 	local components: { ComponentRecord } = {}
 	local entities: { EntityRecord } = {}
 	local errors: { { path: { string }, message: string } } = {}
 
 	local function walk(pkg: any, path: { string }, inherited: { [string]: any },
-		reserved: boolean)
+		reserved: boolean, hidden: boolean, external: boolean)
 
 		if type(pkg) == "string" then
 
@@ -343,6 +463,11 @@ function AceDocument.collect(doc: any): Collected
 		if type(pkg.properties) == "table" and type(pkg.properties.meta) == "table" then
 			meta = pkg.properties.meta
 		end
+
+		-- a thing tagged for one kind of host is not acknowledged on the other,
+		-- and the tag holds for everything beneath it (2.1.7.1)
+		hidden = hidden or AceDocument.foreign(meta.tags, dependent)
+		external = external or hasTag(meta.tags, "external")
 
 		if #path > 0 then
 
@@ -402,6 +527,17 @@ function AceDocument.collect(doc: any): Collected
 
 								local data = uprops.data
 
+								local skipped = hidden or AceDocument.foreign(tags, dependent)
+
+								if not skipped and (external or hasTag(tags, "external"))
+									and AceDocument.DANGEROUS[tags[1]] == true and not trust then
+									skipped = true
+								end
+
+								if skipped then
+									continue
+								end
+
 								table.insert(components, {
 									kind = "component",
 									type = tags[1],
@@ -432,13 +568,14 @@ function AceDocument.collect(doc: any): Collected
 
 				walk(
 					child, nextPath, props,
-					reserved or (#path == 0 and key == AceDocument.RESERVED)
+					reserved or (#path == 0 and key == AceDocument.RESERVED),
+					hidden, external
 				)
 			end
 		end
 	end
 
-	walk(doc, {}, {}, false)
+	walk(doc, {}, {}, false, false, false)
 
 	local scene: { [string]: boolean } = {}
 

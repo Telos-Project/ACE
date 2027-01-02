@@ -6059,7 +6059,7 @@
 	/* serial (2.3.5) is the same standing connection, to a device joined to the machine: what `socket` does with the outbox and the inbox is what it does */
 	const serial = Object.assign({ }, socket, { type: "serial" });
 
-	ace.register([terrain, scatter, particles, speech, listen, capture, storage, http, command, socket, serial, water, clouds]);
+	ace.register([terrain, scatter, particles, speech, listen, capture, storage, http, command, socket, serial, water, clouds].map(operator => [terrain, water, clouds].indexOf(operator) >= 0 ? ace.shaders.wrap(operator) : [scatter, particles].indexOf(operator) >= 0 ? ace.shaders.declines(operator) : operator));
 
 	/* ================================================================ boot
 

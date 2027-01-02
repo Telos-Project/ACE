@@ -8,6 +8,15 @@ extends RefCounted
 const TAG = "telos-ace"
 const RESERVED = "engine"
 
+## The components that run code or reach beyond the scene: not acknowledged on
+## what the host adds, unless `launch.trustExternal` (spec 2.1.7.2).
+const DANGEROUS = ["script", "capture", "command", "http", "listen", "serial", "socket", "speech", "storage"]
+
+## What kind of host this is (spec 2.1.7), and whether what the host adds may be
+## trusted: set by the runtime.
+var dependent: bool = false
+var trust_external: bool = false
+
 ## Fields the engine may write to a data object. The sole exception to the
 ## authority rule; see standard section 2.2.4.
 const CONSUMABLE = {
@@ -159,7 +168,75 @@ var located: Array = []
 var _seen: Array = []
 
 
+## A thing tagged for one kind of host is not acknowledged on the other, and one
+## tagged for both on neither (spec 2.1.7.1).
+func _foreign(tags: Array) -> bool:
+	var only = tags.has("dependent")
+	var never = tags.has("independent")
+
+	return (only and never) or (only and not dependent) or (never and dependent)
+
+
+## Whether what the host adds is trusted is what the document said when it was loaded: the
+## `trustExternal` of its `world` (spec 2.2.22). It is read once and not again.
+var _trust_read: bool = false
+
+
+func _world_in(utilities):
+	if utilities is Dictionary:
+		for name in utilities:
+			var node = utilities[name]
+			var props = node.get("properties") if node is Dictionary else null
+
+			if props is Dictionary and props.get("tags") is Array and props["tags"].has("telos-ace") and props["tags"].has("world"):
+				return props
+
+	return null
+
+
+## The `world` of spec 2.2.22: in the root entity or in a package directly in the root, the first found.
+func _trusts(doc) -> bool:
+	if not doc is Dictionary:
+		return false
+
+	var found: Variant = _world_in(doc.get("utilities"))
+
+	if found == null and doc.get("packages") is Dictionary:
+		for key in doc["packages"]:
+			var pkg = doc["packages"][key]
+
+			if key == "engine" or key == "external" or not pkg is Dictionary:
+				continue
+
+			var meta = pkg.get("properties", {}).get("meta", {}) if pkg.get("properties") is Dictionary else {}
+			var tags = meta.get("tags", []) if meta is Dictionary else []
+
+			if _foreign(tags if tags is Array else []):
+				continue
+
+			found = _world_in(pkg.get("utilities"))
+
+			if found != null:
+				break
+
+	if found == null:
+		return false
+
+	var data: Variant = found.get("data")
+
+	return data is Dictionary and data.get("trustExternal") == true
+
+
 func collect(doc) -> Dictionary:
+	if not _trust_read:
+		_trust_read = true
+		trust_external = _trusts(doc)
+
+	## What a host adds is its own: a package of that name in the document is
+	## discarded on load (spec 2.1.7.2).
+	if not dependent and doc is Dictionary and doc.get("packages") is Dictionary:
+		doc["packages"].erase("external")
+
 	named = {}
 	_seen = []
 	var components = []
@@ -187,13 +264,14 @@ func collect(doc) -> Dictionary:
 
 
 func _walk(pkg, path: Array, inherited: Dictionary, reserved: bool,
-		components: Array, entities: Array, errors: Array) -> void:
+		components: Array, entities: Array, errors: Array,
+		hidden: bool = false, external: bool = false) -> void:
 
 	if pkg is String:
 		named[pkg] = true
 
 		if externals.get(pkg) is Dictionary:
-			_walk(externals[pkg], path, inherited, reserved, components, entities, errors)
+			_walk(externals[pkg], path, inherited, reserved, components, entities, errors, hidden, external)
 
 		return
 
@@ -212,6 +290,11 @@ func _walk(pkg, path: Array, inherited: Dictionary, reserved: bool,
 	if pkg.get("properties") is Dictionary:
 		if pkg["properties"].get("meta") is Dictionary:
 			meta = pkg["properties"]["meta"]
+
+	var own_tags: Array = meta["tags"] if meta.get("tags") is Array else []
+
+	hidden = hidden or _foreign(own_tags)
+	external = external or own_tags.has("external")
 
 	if path.size() > 0:
 		var tags = meta.get("tags")
@@ -250,6 +333,13 @@ func _walk(pkg, path: Array, inherited: Dictionary, reserved: bool,
 				})
 				continue
 
+			## not acknowledged here: a utility without the tag (spec 2.1.1.1), still in the document
+			if hidden or _foreign(utility_tags):
+				continue
+
+			if (external or utility_tags.has("external")) and DANGEROUS.has(utility_tags[0]) and not trust_external:
+				continue
+
 			var utility_data = uprops.get("data")
 
 			components.append({
@@ -284,7 +374,7 @@ func _walk(pkg, path: Array, inherited: Dictionary, reserved: bool,
 				path + [key],
 				props,
 				reserved or (path.is_empty() and key == RESERVED),
-				components, entities, errors
+				components, entities, errors, hidden, external
 			)
 
 

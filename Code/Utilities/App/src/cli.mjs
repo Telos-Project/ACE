@@ -48,13 +48,13 @@ export async function main(argv) {
 		target = path.resolve(loose[0]);
 	} else {
 		if (loose.length !== 2) throw new Error("usage: telos-ace " + engine + " SOURCE TARGET [flags]");
-		source = resolveSource(loose[0]);
+		source = await resolveSource(loose[0]);
 		target = path.resolve(loose[1]);
 	}
 	const ctx = { engine, source, target, options, run: running, edit: editing, log };
 	const problems = mod.preflight(ctx);
 	if (options["dry-run"]) {
-		console.log("engine  " + engine + "\n" + (source ? "source  " + source.doc + "\n" : "") + "target  " + target + "\naction  " + (running ? "run" : editing ? "edit" : "build") + "\nflags   " + JSON.stringify(options));
+		console.log("engine  " + engine + "\n" + (source ? "source  " + (source.url || source.doc) + "\n" : "") + "target  " + target + "\naction  " + (running ? "run" : editing ? "edit" : "build") + "\nflags   " + JSON.stringify(options));
 		console.log(problems.length ? "problems:\n" + problems.map(p => "  - " + p).join("\n") : "ready: nothing in the way");
 		return problems.length ? 1 : 0;
 	}

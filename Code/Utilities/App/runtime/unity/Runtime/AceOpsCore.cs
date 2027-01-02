@@ -110,6 +110,12 @@ namespace Ace
 			{
 				foreach (var s in r.Sources()) { made = Tex.File(rt, s, r.Str("filter", "linear") == "nearest"); if (made != null) { r.Set("source", s); break; } }
 			}
+			if (made != null)
+			{
+				// how a sample beyond the edge is read (2.2.20)
+				string wrap = r.Str("wrap", "repeat");
+				made.wrapMode = wrap == "clamp" ? TextureWrapMode.Clamp : wrap == "mirror" ? TextureWrapMode.Mirror : TextureWrapMode.Repeat;
+			}
 			if (made != null) Tex.Made[r.Key] = made;
 			r.Set("loaded", made != null);
 			if (made != null) r.Set("size", J.Arr(made.width, made.height)); else r.Set("error", "no texture");
@@ -186,6 +192,7 @@ namespace Ace
 	{
 		public GameObject Go;
 		public MeshRenderer R;
+		public bool ShaderHidden;
 		public MeshFilter F;
 		public Mesh M;
 		public string GeomSig;
@@ -355,6 +362,63 @@ namespace Ace
 		}
 	}
 
+	/// <summary>The shaders a game keeps (Liberty 2.1.6): this host draws with none of them (it has no variant in a language it takes), so what a manifest says to do without one is done, and said.</summary>
+	public static class Shaders
+	{
+		static Dictionary<string, Dictionary<string, object>> manifests;
+		static void Load(Rt rt)
+		{
+			if (manifests != null) return;
+			manifests = new Dictionary<string, Dictionary<string, object>>();
+			try
+			{
+				string folder = "assets/content/resources/shaders/";
+				string index = rt.Resolve(folder + "index.json");
+				if (!File.Exists(index)) return;
+				var list = J.Get(Json.Parse(File.ReadAllText(index)), "shaders") as List<object>;
+				if (list == null) return;
+				foreach (var entry in list)
+				{
+					string file = entry as string; if (file == null) continue;
+					string path = rt.Resolve(folder + file);
+					if (!File.Exists(path)) continue;
+					var m = Json.Parse(File.ReadAllText(path)) as Dictionary<string, object>;
+					string name = m != null ? (J.Get(m, "name") as string ?? J.Get(m, "role") as string) : null;
+					if (name != null) manifests[name] = m;
+				}
+			}
+			catch (Exception) { }
+		}
+
+		/// <summary>The data a material is drawn from: its own, or (with a shader that cannot be used) the manifest's fallback material over it. Says what it did in the material's state.</summary>
+		public static Dictionary<string, object> Effective(Rt rt, Rec r, out bool none)
+		{
+			none = false;
+			string name = J.Get(r.Data, "shader") as string;
+			if (string.IsNullOrEmpty(name)) { r.State.Remove("shader"); return r.Data; }
+			Load(rt);
+			Dictionary<string, object> m; manifests.TryGetValue(name, out m);
+			var report = new Dictionary<string, object> { { "name", name }, { "level", "builtin" } };
+			Dictionary<string, object> data = r.Data;
+			if (m == null) report["error"] = "there is no shader of this name in the shaders folder";
+			else
+			{
+				report["error"] = J.Get(m, "displacement") != null ? "this host does not give the displacement of a shader to its physics" : "no variant of this shader is for this host's graphics interface";
+				var fb = J.Obj(m, "fallback");
+				var mat = fb != null ? J.Obj(fb, "material") : null;
+				if (mat != null)
+				{
+					data = new Dictionary<string, object>(r.Data);
+					foreach (var kv in mat) data[kv.Key] = kv.Value;
+					report["level"] = "fallback";
+				}
+				else if (fb != null && J.Bool(fb, "none", false) && !J.Bool(fb, "builtin", false)) { none = true; report["level"] = "fallback"; }
+			}
+			r.Set("shader", report);
+			return data;
+		}
+	}
+
 	public static class Visuals
 	{
 		public static Geom Doubled(Geom g)
@@ -421,6 +485,10 @@ namespace Ace
 			Color emis = Color.black;
 			Vector2 tiling = Vector2.one, offset = Vector2.zero, regionO = Vector2.zero, regionS = Vector2.one;
 			Dictionary<string, object> maps = null;
+			bool drawn = true;
+			var keptData = mr != null ? mr.Data : null;
+			if (mr != null) { bool none; mr.Data = Shaders.Effective(rt, mr, out none); drawn = !none; }
+			try {
 			if (mr != null)
 			{
 				col = Cv.C(J.Get(mr.Data, "color"), Color.white);
@@ -486,7 +554,10 @@ namespace Ace
 			mo.Mat = m;
 			mo.R.sharedMaterial = m;
 			mo.Opacity = opacity;
+			if (!drawn) { mo.R.enabled = false; mo.ShaderHidden = true; } else if (mo.ShaderHidden) { mo.R.enabled = true; mo.ShaderHidden = false; }
 			if (mr != null) mr.Set("loaded", loaded);
+			}
+			finally { if (mr != null) mr.Data = keptData; }
 		}
 	}
 
@@ -560,7 +631,26 @@ namespace Ace
 		void Apply(Rt rt, Rec r, TextMesh tm)
 		{
 			string text = r.ContentText ?? "";
-			double size = r.Num("size", 0.5);
+			double size = r.Num("size", 0.5), leading = r.Num("leading", 1.2);
+			// a long line is broken to fit `width`; a newline always starts a line (2.2.19)
+			if (r.Bool("wrap", false) && r.Has("width") && r.Num("width", 0) > 0)
+			{
+				int fit = Math.Max(1, (int)Math.Floor(r.Num("width", 0) / (size * 0.55)));
+				var lines2 = new List<string>();
+				foreach (var line in text.Split('\n'))
+				{
+					var words = line.Split(' '); var cur2 = "";
+					foreach (var wd in words)
+					{
+						if (cur2.Length == 0) cur2 = wd;
+						else if (cur2.Length + 1 + wd.Length <= fit) cur2 += " " + wd;
+						else { lines2.Add(cur2); cur2 = wd; }
+					}
+					lines2.Add(cur2);
+				}
+				text = string.Join("\n", lines2);
+			}
+			tm.lineSpacing = (float)(leading / 1.2);
 			tm.text = text;
 			tm.fontSize = 64;
 			tm.characterSize = (float)(size / 6.4);
@@ -572,7 +662,7 @@ namespace Ace
 			int lines = 1; int longest = 0, cur = 0;
 			foreach (char c in text) { if (c == '\n') { lines++; longest = Math.Max(longest, cur); cur = 0; } else cur++; }
 			longest = Math.Max(longest, cur);
-			double w = longest * size * 0.55, h = lines * size * 1.25;
+			double w = longest * size * 0.55, h = lines * size * leading;
 			r.Set("lines", (double)lines);
 			r.Set("loaded", true);
 			r.Set("bounds", new Dictionary<string, object> { { "min", J.Arr(-w / 2, -h / 2, 0) }, { "max", J.Arr(w / 2, h / 2, 0) } });

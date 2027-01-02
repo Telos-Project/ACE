@@ -582,6 +582,17 @@ function AceOperators.applyMaterial(runtime: Runtime, instance: any, object: { [
 	end
 
 	runtime:setState(instance.record, { loaded = loaded })
+
+	-- A shader of the game's own (Liberty 2.1.6): Roblox draws a part with no shader a game brings, and the game's
+	-- shaders folder is not a thing it has, so the surface is drawn as it would be without one, and it says so.
+	if type(data.shader) == "string" and data.shader ~= "" then
+
+		runtime:setState(instance.record, { shader = {
+			name = data.shader,
+			level = "builtin",
+			error = "this host has no shader of this name, and takes no variant of any",
+		} })
+	end
 end
 
 -- A reference of the form { texture = "path.to.component" } names another

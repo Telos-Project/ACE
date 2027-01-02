@@ -381,6 +381,58 @@ public:
 	}
 };
 
+// The shaders a game keeps (Liberty 2.1.6): this host draws with none of them (it has no variant in a language it takes), so what a manifest says to do
+// without one is done, and said: the fallback material over the material's data, or nothing drawn.
+static TMap<FString, FObj> AceShaderManifests;
+static bool AceShadersRead = false;
+
+static FObj AceEffectiveMaterial(UAceSubsystem& Rt, FAceRec& R, bool& None)
+{
+	None = false;
+	FString Name = R.Str(TEXT("shader"), TEXT(""));
+	if (Name.IsEmpty()) { R.State->RemoveField(TEXT("shader")); return R.Data; }
+	if (!AceShadersRead)
+	{
+		AceShadersRead = true;
+		const FString Folder = TEXT("assets/content/resources/shaders/");
+		FString Index;
+		if (FFileHelper::LoadFileToString(Index, *Rt.Resolve(Folder + TEXT("index.json"))))
+			if (FObj Top = AceJ::Parse(Index))
+				if (const TArray<FVal>* List; Top->TryGetArrayField(TEXT("shaders"), List))
+					for (const FVal& Entry : *List)
+					{
+						FString Text;
+						if (Entry->Type != EJson::String || !FFileHelper::LoadFileToString(Text, *Rt.Resolve(Folder + Entry->AsString()))) continue;
+						FObj M = AceJ::Parse(Text);
+						if (!M) continue;
+						FString N = AceJ::Str(M, TEXT("name"), AceJ::Str(M, TEXT("role"), TEXT("")));
+						if (!N.IsEmpty()) AceShaderManifests.Add(N, M);
+					}
+	}
+	FObj Report = MakeShared<FJsonObject>();
+	Report->SetStringField(TEXT("name"), Name);
+	Report->SetStringField(TEXT("level"), TEXT("builtin"));
+	FObj Data = R.Data;
+	if (FObj* Found = AceShaderManifests.Find(Name))
+	{
+		FObj M = *Found;
+		Report->SetStringField(TEXT("error"), AceJ::Get(M, TEXT("displacement")).IsValid() ? TEXT("this host does not give the displacement of a shader to its physics") : TEXT("no variant of this shader is for this host's graphics interface"));
+		FObj Fb = AceJ::Obj(M, TEXT("fallback"));
+		FObj Mat = Fb ? AceJ::Obj(Fb, TEXT("material")) : nullptr;
+		if (Mat)
+		{
+			Data = MakeShared<FJsonObject>();
+			for (const auto& KV : R.Data->Values) Data->SetField(KV.Key, KV.Value);
+			for (const auto& KV : Mat->Values) Data->SetField(KV.Key, KV.Value);
+			Report->SetStringField(TEXT("level"), TEXT("fallback"));
+		}
+		else if (Fb && AceJ::Bool(Fb, TEXT("none"), false) && !AceJ::Bool(Fb, TEXT("builtin"), false)) { None = true; Report->SetStringField(TEXT("level"), TEXT("fallback")); }
+	}
+	else Report->SetStringField(TEXT("error"), TEXT("there is no shader of this name in the shaders folder"));
+	R.Set(TEXT("shader"), MakeShared<FJsonValueObject>(Report));
+	return Data;
+}
+
 void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E)
 {
 	FAceRec* Mr = E->Comp(TEXT("mesh"));
@@ -388,6 +440,13 @@ void AceApplyLook(UAceSubsystem& Rt, FAceEnt* E)
 	UProceduralMeshComponent* M = Mi ? Cast<UProceduralMeshComponent>(Mi->A.Get()) : nullptr;
 	if (!M) return;
 	FAceRec* Mat = E->Comp(TEXT("material"));
+	FObj KeptData = Mat ? Mat->Data : nullptr;
+	bool ShaderNone = false;
+	if (Mat) Mat->Data = AceEffectiveMaterial(Rt, *Mat, ShaderNone);
+	struct FRestore { FAceRec* Rec; FObj Data; ~FRestore() { if (Rec) Rec->Data = Data; } } Restore{ Mat, KeptData };
+	static const FName ShaderHidden(TEXT("AceShaderHidden"));
+	if (ShaderNone) { M->SetVisibility(false); M->ComponentTags.AddUnique(ShaderHidden); }
+	else if (M->ComponentTags.Contains(ShaderHidden)) { M->SetVisibility(true); M->ComponentTags.Remove(ShaderHidden); }
 	FLinearColor Col = FLinearColor::White, Emis = FLinearColor::Black;
 	bool Unlit = false;
 	FString Blend = TEXT("opaque");
@@ -584,9 +643,29 @@ public:
 	void Apply(FAceRec& R, UTextRenderComponent* T)
 	{
 		FString Text = R.ContentText();
-		double Size = R.Num(TEXT("size"), 0.5);
+		double Size = R.Num(TEXT("size"), 0.5), Leading = R.Num(TEXT("leading"), 1.2);
+		// a long line is broken to fit `width`; a newline always starts a line (2.2.19)
+		if (R.Bool(TEXT("wrap"), false) && R.Num(TEXT("width"), 0) > 0)
+		{
+			const int32 Fit = FMath::Max(1, (int32)FMath::FloorToDouble(R.Num(TEXT("width"), 0) / (Size * 0.55)));
+			TArray<FString> Lines2, Src; Text.ParseIntoArray(Src, TEXT("\n"), false);
+			for (const FString& Line : Src)
+			{
+				TArray<FString> Words; Line.ParseIntoArray(Words, TEXT(" "), false);
+				FString Cur;
+				for (const FString& Wd : Words)
+				{
+					if (Cur.IsEmpty()) Cur = Wd;
+					else if (Cur.Len() + 1 + Wd.Len() <= Fit) Cur += TEXT(" ") + Wd;
+					else { Lines2.Add(Cur); Cur = Wd; }
+				}
+				Lines2.Add(Cur);
+			}
+			Text = FString::Join(Lines2, TEXT("\n"));
+		}
 		T->SetText(FText::FromString(Text));
 		T->SetWorldSize((float)(Size * 100.0 * 0.9));
+		T->SetVertSpacingAdjust((float)((Leading - 1.2) * Size * 100.0 * 0.9));
 		T->SetTextRenderColor(AceCv::Color(AceJ::Get(R.Data, TEXT("color")), FLinearColor::White).ToFColor(true));
 		FString Anchor = R.Str(TEXT("anchor"), TEXT("center")), Align = R.Str(TEXT("align"), TEXT("center"));
 		T->SetVerticalAlignment(Anchor.Contains(TEXT("top")) ? EVRTA_TextTop : EVRTA_TextCenter);
@@ -594,7 +673,7 @@ public:
 		int Lines = 1, Longest = 0, Cur = 0;
 		for (TCHAR C : Text) { if (C == '\n') { Lines++; Longest = FMath::Max(Longest, Cur); Cur = 0; } else Cur++; }
 		Longest = FMath::Max(Longest, Cur);
-		double W = Longest * Size * 0.55, H = Lines * Size * 1.25;
+		double W = Longest * Size * 0.55, H = Lines * Size * Leading;
 		R.Set(TEXT("lines"), AceJ::N(Lines)); R.Set(TEXT("loaded"), AceJ::B(true));
 		FObj Bo = MakeShared<FJsonObject>();
 		Bo->SetField(TEXT("min"), AceJ::Arr({ -W / 2, -H / 2, 0 })); Bo->SetField(TEXT("max"), AceJ::Arr({ W / 2, H / 2, 0 }));

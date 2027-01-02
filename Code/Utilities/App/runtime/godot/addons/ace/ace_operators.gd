@@ -160,6 +160,8 @@ func create(runtime, type: String, instance: Dictionary) -> Variant:
 		"starfield": return _starfield(runtime, instance)
 
 	runtime.report(type, "create", "no operator for component type")
+	## a type this host does not know has no effect, and says so (spec 2.1.1.1)
+	runtime.set_state(instance["record"], {"supported": false})
 	return null
 
 
@@ -359,7 +361,7 @@ func bind_grade(runtime, instance: Dictionary, object: Dictionary) -> void:
 
 		object["grade_tried"] = true
 
-		var held = runtime.shaders.role(runtime, "ace.grade")
+		var held = runtime.shaders.named(runtime, "ace.grade", "post")
 
 		if held["shader"] == null:
 			return
@@ -393,6 +395,56 @@ func bind_grade(runtime, instance: Dictionary, object: Dictionary) -> void:
 	shader.set_shader_parameter("shadowTint", Vector3(float(shadows[0]), float(shadows[1]), float(shadows[2])))
 	shader.set_shader_parameter("highlightTint", Vector3(float(highlights[0]), float(highlights[1]), float(highlights[2])))
 	shader.set_shader_parameter("texel", Vector2(1.0 / size.x, 1.0 / size.y))
+
+
+## The shaders of the game's own run over the finished picture
+## (`world.post.finish.shaders`, §2.2.15): each a rectangle over the view, in the
+## order given, over the grade and under the interface.
+func bind_finish_shaders(runtime, instance: Dictionary, object: Dictionary) -> void:
+	var post = instance["data"].get("post")
+	var finish = post.get("finish") if post is Dictionary else null
+	var list = finish.get("shaders") if finish is Dictionary and finish.get("shaders") is Array else []
+	var signature = JSON.stringify(list.map(func(entry): return entry.get("shader") if entry is Dictionary else null))
+
+	if object.get("finish_signature") != signature:
+		for layer in object.get("finish_layers", []):
+			layer.queue_free()
+
+		object["finish_layers"] = []
+		object["finish_materials"] = []
+		object["finish_signature"] = signature
+
+		for index in range(list.size()):
+			var entry = list[index]
+
+			if not (entry is Dictionary) or not (entry.get("shader") is String):
+				continue
+
+			var held = runtime.shaders.named(runtime, str(entry["shader"]), "post")
+
+			if held["shader"] == null:
+				continue
+
+			var layer = CanvasLayer.new()
+			layer.layer = -1
+
+			var cover = ColorRect.new()
+			cover.set_anchors_preset(Control.PRESET_FULL_RECT)
+			cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+			var material = ShaderMaterial.new()
+			material.shader = held["shader"]
+			cover.material = material
+
+			layer.add_child(cover)
+			runtime.add_child(layer)
+
+			object["finish_layers"].append(layer)
+			object["finish_materials"].append({"material": material, "at": index})
+
+	for made in object.get("finish_materials", []):
+		if made["at"] < list.size():
+			runtime.shaders.give(made["material"], list[made["at"]])
 
 
 func _camera(runtime, instance: Dictionary) -> Dictionary:
@@ -654,6 +706,34 @@ func _mix_material(runtime, instance: Dictionary) -> ShaderMaterial:
 
 func _material(runtime, instance: Dictionary) -> Dictionary:
 	var maps = instance["data"].get("maps")
+	var wanted = instance["data"].get("shader")
+
+	## A shader of the game's own draws the surface in place of the engine's (§2.1.6).
+	if wanted is String and wanted != "":
+		var held = runtime.shaders.named(runtime, wanted, "surface")
+
+		runtime.set_state(instance["record"], {"shader": held["report"], "loaded": true})
+
+		if held["shader"] != null:
+			var own = ShaderMaterial.new()
+
+			own.shader = held["shader"]
+			runtime.shaders.give(own, instance["data"])
+
+			if maps is Dictionary:
+				for slot in maps.keys():
+					var given = maps[slot]
+					var picture = null
+
+					if given is Dictionary and given.has("texture"):
+						picture = runtime.texture_named(given["texture"])
+					elif given is String:
+						picture = runtime.load_asset(given)
+
+					if picture != null:
+						own.set_shader_parameter(str(slot), picture)
+
+			return {"material": own, "custom": true}
 
 	if maps is Dictionary and maps.has("mix"):
 		var mixed = _mix_material(runtime, instance)
@@ -673,6 +753,11 @@ func _material(runtime, instance: Dictionary) -> Dictionary:
 
 func apply_material(runtime, instance: Dictionary, object: Dictionary) -> void:
 	var data: Dictionary = instance["data"]
+
+	if object.get("custom") == true:
+		runtime.shaders.give(object["material"], data)
+
+		return
 
 	if object["material"] is ShaderMaterial:
 		_apply_mix(runtime, instance, object["material"])

@@ -148,7 +148,7 @@ func _texture(runtime, object: Dictionary, source: String) -> Texture2D:
 
 func _material(runtime, instance: Dictionary, object: Dictionary) -> Material:
 	var data: Dictionary = instance["data"]
-	var held = runtime.shaders.role(runtime, "ace.terrain")
+	var held = runtime.shaders.chosen(runtime, data, "ace.terrain")
 
 	object["report"] = held["report"]
 
@@ -190,6 +190,8 @@ func _material(runtime, instance: Dictionary, object: Dictionary) -> Material:
 
 	material.set_shader_parameter("fade", Vector2(float(fade[0]), float(fade[1]))
 		if fade is Array and fade.size() > 1 else Vector2.ZERO)
+
+	runtime.shaders.give(material, data)
 
 	return material
 

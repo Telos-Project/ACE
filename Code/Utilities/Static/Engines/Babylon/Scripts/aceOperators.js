@@ -1182,7 +1182,16 @@
 		if(inSession)
 			spec = null;
 
-		let signature = JSON.stringify(spec);
+		/* the values a post shader reads may change every frame, and are read as it is applied: they are not part of what makes the chain again */
+		let shaderList = isObject(spec) && Array.isArray(spec.shaders) ? spec.shaders.filter(entry => isObject(entry) && typeof entry.shader === "string") : [];
+		let values = { };
+
+		shaderList.forEach(entry => { values[entry.shader] = entry.uniforms; });
+
+		let signature = JSON.stringify(isObject(spec) ? Object.assign({ }, spec, { shaders: shaderList.map(entry => entry.shader) }) : spec);
+
+		if(state != null)
+			state.values = values;
 
 		if(state != null && state.camera === camera && state.signature === signature)
 			return;
@@ -1194,6 +1203,8 @@
 
 			if(state.grade != null)
 				state.grade.dispose();
+
+			(state.posts || []).forEach(process => process.dispose());
 
 			context.meta.finish = null;
 		}
@@ -1281,7 +1292,17 @@
 			};
 		}
 
-		context.meta.finish = { camera, pipeline, grade, signature };
+		let posts = [];
+
+		context.meta.finish = { camera, pipeline, grade, signature, posts, values };
+
+		shaderList.forEach(entry => {
+
+			let process = ace.shaders.post(entry.shader, camera, context);
+
+			if(process != null)
+				posts.push(process);
+		});
 	};
 
 	/*
@@ -1529,11 +1550,12 @@
 
 	/*
 
-		Shaders that the game brings (ACE Liberty 2.8). Each surface or post shader of the engine has a role (`ace.terrain`),
-		and a game may have, in `assets/content/resources/shaders/`, a manifest of the role with a variant of it for this graphics interface;
+		Shaders that the game brings (ACE Liberty 2.1.6). Each surface or post shader of the engine has a name (`ace.terrain`),
+		and a game may have, in `assets/content/resources/shaders/`, a manifest of the name with a variant of it for this graphics interface
+		(or a shader of its own name, which a component asks for by `shader`, with the values it reads in `uniforms`);
 		the variant is then what draws, and the shader that is in this file is what draws when there is none, or it does not
 		compile. The folder is read, with a request that waits, when the first shader is asked for (before the cover can
-		have gone, and so before anything is shown) and a role is chosen once. `ace.shaders.use(role, names, post)` is given
+		have gone, and so before anything is shown) and a shader is chosen once. `ace.shaders.use(name, names, post)` is given
 		the names that the engine's own shader is under in Babylon's store (`{ vertex: "aceTerrain", fragment: "aceTerrain" }`,
 		or `{ fragment: "aceGrade" }` for a post) and gives back the names that the material is to be made with, and
 		`ace.shaders.guard` makes the material go back to the engine's own if the hardware's compiler refuses the variant.
@@ -1542,6 +1564,8 @@
 	if(ace.shaders == null) {
 
 		const BACKENDS = [["webgl", "glsl"]];
+		const HOSTSET = ["world", "view", "projection", "worldViewProjection", "cameraPosition", "time"];
+		const plain = value => value != null && typeof value === "object" && !Array.isArray(value);
 		const KNOWN = 1;
 		const manifests = { };
 		const reports = { };
@@ -1603,10 +1627,10 @@
 
 					let manifest = typeof file === "string" ? readJSON(folder + file) : null;
 
-					if(manifest != null && typeof manifest.role === "string") {
+					if(manifest != null && typeof (manifest.name || manifest.role) === "string") {
 
 						manifest.__folder = folder + (file.lastIndexOf("/") >= 0 ? file.slice(0, file.lastIndexOf("/") + 1) : "");
-						manifests[manifest.role] = manifest;
+						manifests[manifest.name || manifest.role] = manifest;
 					}
 				});
 			},
@@ -1616,9 +1640,13 @@
 				if(reports[role] != null)
 					return reports[role].names;
 
+				/* a shader of the game's own has no shader of the engine's to go back to: `names` is then absent */
+				let builtin = names != null;
+
 				let store = BABYLON.Effect.ShadersStore;
-				let own = { vertex: names.vertex, fragment: names.fragment };
-				let report = reports[role] = { role, level: "builtin", names: own, own, post: post === true };
+				let own = builtin ? { vertex: names.vertex, fragment: names.fragment } : null;
+				let report = reports[role] = { name: role, level: "builtin", names: own, own, post: post === true };
+				names = names || { vertex: "aceCustom", fragment: "aceCustom" };
 				let wanted = post === true ? ["fragment"] : ["vertex", "fragment"];
 				let fault = null;
 				let manifest;
@@ -1626,10 +1654,15 @@
 				shaders.load();
 				manifest = manifests[role];
 
-				if(manifest == null)
-					return own;
+				if(manifest == null) {
 
-				if(manifest.version !== KNOWN) {
+					if(!builtin)
+						report.error = "there is no shader of this name in the shaders folder";
+
+					return own;
+				}
+
+				if(builtin && /^ace\./.test(role) && manifest.version !== KNOWN) {
 
 					report.error = "the interface version " + manifest.version + " of " + role + " is not known";
 					return own;
@@ -1689,8 +1722,351 @@
 
 				if(fault != null)
 					report.error = fault;
+				else if(!builtin)
+					report.error = "no variant of this shader is for this host's graphics interface";
 
 				return own;
+			},
+
+
+			/* Whether the manifest of a name is one that this host draws: the kind, and what of it (2.1.6.3) */
+			manifest: name => { shaders.load(); return manifests[name] || null; },
+
+			/* What a manifest says to do when none of its variants can be used (2.1.6.2), or nothing. */
+			fallback: name => { shaders.load(); let manifest = manifests[name]; return manifest != null && plain(manifest.fallback) ? manifest.fallback : null; },
+
+			/*
+				The values that a component gives a shader (`uniforms`), set by the names its manifest gives them (2.1.6.2); the
+				pictures in `textures` are bound as its `samplers`. What the host sets itself (the matrices, `cameraPosition`,
+				`time`) is not taken from here.
+			*/
+			bind: (material, name, values, textures) => {
+
+				let manifest = manifests[name];
+
+				if(manifest == null || material == null || typeof material.setFloat !== "function")
+					return;
+
+				let face = plain(manifest.interface) ? manifest.interface : { };
+				let declared = plain(face.uniforms) ? face.uniforms : { };
+				let options = material._options;
+
+				if(options != null && Array.isArray(options.uniforms)) {
+
+					let known = new Set(options.uniforms);
+					let more = Object.keys(declared).filter(key => !known.has(key));
+
+					if(more.length > 0)
+						options.uniforms = options.uniforms.concat(more);
+				}
+
+				Object.keys(declared).forEach(key => {
+
+					if(HOSTSET.indexOf(key) >= 0 || !plain(values) || values[key] === undefined)
+						return;
+
+					let value = values[key];
+					let type = plain(declared[key]) ? declared[key].type : null;
+
+					try {
+
+						if(type === "float" && typeof value === "number") material.setFloat(key, value);
+						else if(type === "int" && typeof value === "number") material.setInt(key, Math.round(value));
+						else if(type === "vec2" && Array.isArray(value)) material.setVector2(key, new BABYLON.Vector2(value[0], value[1]));
+						else if(type === "vec3" && Array.isArray(value)) material.setVector3(key, new BABYLON.Vector3(value[0], value[1], value[2]));
+						else if(type === "vec4" && Array.isArray(value)) material.setVector4(key, new BABYLON.Vector4(value[0], value[1], value[2], value[3]));
+						else if(type === "mat4" && Array.isArray(value) && value.length === 16) material.setMatrix(key, BABYLON.Matrix.FromArray(value));
+
+					} catch(error) { /* a value that does not fit its declared type is not set */ }
+				});
+
+				if(textures != null)
+					Object.keys(plain(face.samplers) ? face.samplers : { }).forEach(key => {
+
+						if(textures[key] != null && typeof material.setTexture === "function")
+							material.setTexture(key, textures[key]);
+					});
+			},
+
+			/* A surface shader of the game's own: a material made with the variant chosen, or null (the component is drawn as it would be without a shader). */
+			surface: (name, scene, label, context) => {
+
+				shaders.load();
+
+				let manifest = manifests[name];
+
+				if(manifest != null && manifest.kind != null && manifest.kind !== "surface") {
+
+					reports[name] = reports[name] || { name, level: "builtin", names: null, own: null };
+					reports[name].error = "a shader of the kind " + manifest.kind + " is not drawn as a surface by this host";
+
+					return null;
+				}
+
+				/* a displacement that physics is to see (2.1.6.5) is not something this host's physics takes: the shader is then not used at all */
+				if(manifest != null && plain(manifest.displacement)) {
+
+					reports[name] = reports[name] || { name, level: "builtin", names: null, own: null };
+					reports[name].error = "this host does not give the displacement of a shader to its physics";
+
+					return null;
+				}
+
+				let names = shaders.use(name, null);
+
+				if(names == null)
+					return null;
+
+				let face = plain(manifest.interface) ? manifest.interface : { };
+				let declared = plain(face.uniforms) ? Object.keys(face.uniforms) : [];
+				let material = new BABYLON.ShaderMaterial(label, scene, { vertex: names.vertex, fragment: names.fragment }, {
+					attributes: Array.isArray(face.attributes) && face.attributes.length > 0 ? face.attributes : ["position", "normal", "uv"],
+					uniforms: HOSTSET.concat(declared.filter(key => HOSTSET.indexOf(key) < 0)),
+					samplers: plain(face.samplers) ? Object.keys(face.samplers) : []
+				});
+
+				let clock = scene.onBeforeRenderObservable.add(() => {
+
+					material.setFloat("time", context != null && context.meta.elapsed != null ? context.meta.elapsed : 0);
+				});
+
+				material.onDisposeObservable.add(() => scene.onBeforeRenderObservable.remove(clock));
+				shaders.guard(material, name);
+
+				return material;
+			},
+
+			/*
+				A component that a shader of the game's own (its `shader`, with its `uniforms`) draws in place of the host's:
+				the operator is given back, its meshes (those named for it) drawn with the variant after each update, or as
+				they were if there is none (2.1.6.3). The kind of thing drawn is the component's, so a shader of another kind
+				is not used.
+			*/
+			wrap: operator => {
+
+				const meshesOf = (context, instance) => {
+
+					let prefix = instance.path.join(".");
+
+					return context.meta.scene.meshes.filter(mesh => mesh.name === prefix || mesh.name.indexOf(prefix + ".") === 0);
+				};
+
+				const apply = (context, instance) => {
+
+					let object = instance.object;
+
+					if(object == null || typeof object !== "object")
+						return;
+
+					let name = typeof instance.data.shader === "string" && instance.data.shader !== "" ? instance.data.shader : null;
+
+					if(object.ownShader !== undefined && object.ownShader.name !== name) {
+
+						if(object.ownShader.material != null)
+							object.ownShader.material.dispose();
+
+						(object.ownShader.kept || []).forEach(entry => { if(!entry.mesh.isDisposed()) entry.mesh.material = entry.material; });
+						object.ownShader = undefined;
+					}
+
+					if(name == null)
+						return;
+
+					if(object.ownShader === undefined) {
+
+						object.ownShader = { name, kept: [], material: shaders.surface(name, context.meta.scene, instance.path.join(".") + ".shader", context), seen: new Set() };
+
+						let report = reports[name];
+
+						if(object.ownShader.material != null && report != null) {
+
+							report.fails = report.fails || [];
+							report.onFail = () => report.fails.forEach(act => act());
+							report.fails.push(() => {
+
+								(object.ownShader.kept || []).forEach(entry => { if(!entry.mesh.isDisposed()) entry.mesh.material = entry.material; });
+								object.ownShader.material = null;
+							});
+						}
+					}
+
+					let own = object.ownShader;
+
+					if(own.material != null) {
+
+						meshesOf(context, instance).forEach(mesh => {
+
+							if(mesh.material === own.material)
+								return;
+
+							own.kept.push({ mesh, material: mesh.material });
+							mesh.material = own.material;
+						});
+
+						shaders.bind(own.material, name, instance.data.uniforms, null);
+					}
+
+					let shader = shaders.state(name);
+
+					if(shader != null && (own.level !== shader.level || own.error !== shader.error)) {
+
+						own.level = shader.level;
+						own.error = shader.error;
+						ace.setState(context, instance.record, { shader });
+					}
+				};
+
+				let update = operator.onUpdate;
+				let change = operator.onChange;
+
+				operator.onUpdate = (context, instance, ...rest) => {
+
+					let result = update != null ? update(context, instance, ...rest) : undefined;
+
+					apply(context, instance);
+
+					return result;
+				};
+
+				operator.onChange = (context, instance, ...rest) => {
+
+					let result = change != null ? change(context, instance, ...rest) : undefined;
+
+					apply(context, instance);
+
+					return result;
+				};
+
+				return operator;
+			},
+
+			/* A component that this host draws in a way that a shader cannot take over (particles, scattered models): it says so, and is drawn as it is without one (2.1.6.3). */
+			declines: operator => {
+
+				let update = operator.onUpdate;
+
+				operator.onUpdate = (context, instance, ...rest) => {
+
+					let result = update != null ? update(context, instance, ...rest) : undefined;
+					let name = instance.data.shader;
+
+					if(typeof name === "string" && name !== "" && instance.object != null && instance.object.declined !== name) {
+
+						instance.object.declined = name;
+						ace.setState(context, instance.record, { shader: { name, level: "builtin", error: "this host does not draw this kind of thing with a shader" } });
+					}
+
+					return result;
+				};
+
+				return operator;
+			},
+
+			/* A post shader of the game's own, run over the finished picture: its post process, or null. */
+			post: (name, camera, context) => {
+
+				shaders.load();
+
+				let manifest = manifests[name];
+
+				if(manifest != null && manifest.kind != null && manifest.kind !== "post") {
+
+					reports[name] = reports[name] || { name, level: "builtin", names: null, own: null };
+					reports[name].error = "a shader of the kind " + manifest.kind + " is not run over the picture by this host";
+
+					return null;
+				}
+
+				let names = shaders.use(name, null, true);
+
+				if(names == null)
+					return null;
+
+				let face = plain(manifest.interface) ? manifest.interface : { };
+				let declared = plain(face.uniforms) ? Object.keys(face.uniforms) : [];
+				let wanted = plain(face.samplers) ? Object.keys(face.samplers) : [];
+				let process = new BABYLON.PostProcess(
+					name, names.fragment, ["time"].concat(declared), wanted.filter(key => key !== "textureSampler"), 1.0, camera
+				);
+
+				process.onApply = effect => {
+
+					try { effect.setFloat("time", context.meta.elapsed != null ? context.meta.elapsed : 0); } catch(error) { }
+
+					/* the picture drawn so far is the sampler `scene`, as the manifest names it (2.1.6.2) */
+					wanted.forEach(key => {
+
+						if(key === "scene" && process.inputTexture != null && typeof effect._bindTexture === "function")
+							effect._bindTexture("scene", process.inputTexture.texture);
+					});
+
+					let current = context.meta.finish != null && context.meta.finish.values != null ? context.meta.finish.values[name] : null;
+
+					if(plain(current)) {
+
+						let declaredTypes = plain(face.uniforms) ? face.uniforms : { };
+
+						Object.keys(declaredTypes).forEach(key => {
+
+							let value = current[key], type = plain(declaredTypes[key]) ? declaredTypes[key].type : null;
+
+							if(value === undefined)
+								return;
+
+							try {
+
+								if(type === "float" && typeof value === "number") effect.setFloat(key, value);
+								else if(type === "int" && typeof value === "number") effect.setInt(key, Math.round(value));
+								else if(type === "vec2" && Array.isArray(value)) effect.setFloat2(key, value[0], value[1]);
+								else if(type === "vec3" && Array.isArray(value)) effect.setFloat3(key, value[0], value[1], value[2]);
+								else if(type === "vec4" && Array.isArray(value)) effect.setFloat4(key, value[0], value[1], value[2], value[3]);
+
+							} catch(error) { }
+						});
+					}
+				};
+
+				shaders.guard(process, name, true);
+
+				return process;
+			},
+
+			/* The function of a manifest's `displacement` (2.1.6.5), made once: (position, uniforms, time) to a position, or null. */
+			displacement: name => {
+
+				shaders.load();
+
+				let manifest = manifests[name];
+
+				if(manifest == null || !plain(manifest.displacement))
+					return null;
+
+				if(manifest.__displace !== undefined)
+					return manifest.__displace;
+
+				manifest.__displace = null;
+
+				let given = manifest.displacement;
+
+				if(String(given.language).toLowerCase() !== "js" || typeof given.file !== "string")
+					return null;
+
+				let text = read(manifest.__folder + given.file);
+
+				if(text == null)
+					return null;
+
+				try {
+
+					manifest.__displace = new Function("position", "uniforms", "time", text);
+
+				} catch(error) {
+
+					reports[name] = reports[name] || { name, level: "builtin", names: null, own: null };
+					reports[name].error = "the displacement of " + name + " does not compile: " + error.message;
+				}
+
+				return manifest.__displace;
 			},
 
 			/* What a component says of its shader, in its state. */
@@ -1701,7 +2077,7 @@
 				if(report == null)
 					return null;
 
-				let result = { role, level: report.level };
+				let result = { name: role, level: report.level };
 
 				["backend", "language", "file", "error"].forEach(key => { if(report[key] != null) result[key] = report[key]; });
 
@@ -1741,6 +2117,17 @@
 
 					let swap = report.own;
 					let given = report.names;
+
+					if(swap == null) {
+
+						report.level = "fallback";
+						report.error = String(failure.errors).replace(/\s+/g, " ").slice(0, 300);
+
+						if(typeof report.onFail === "function")
+							report.onFail();
+
+						return;
+					}
 
 					report.level = "builtin";
 					report.error = String(failure.errors).replace(/\s+/g, " ").slice(0, 300);
@@ -3192,7 +3579,7 @@
 				*/
 				material.maxSimultaneousLights = 6;
 
-				let object = { material };
+				let object = { material, pbr: material };
 
 				operators[4].apply(context, instance, object);
 
@@ -3202,8 +3589,13 @@
 			apply: (context, instance, object) => {
 
 				let data = instance.data;
-				let material = object.material;
+				let material = object.pbr;
 				let base = color(data.color, [1, 1, 1, 1]);
+
+				if(data.shader !== undefined)
+					object.fell = null;
+
+				object.textures = { };
 
 				material.albedoColor = new BABYLON.Color3(base.r, base.g, base.b);
 				material.alpha = base.a;
@@ -3362,6 +3754,7 @@
 
 					if(texture != null) {
 
+						object.textures[slot] = texture;
 						material[target] = texture;
 
 						/* A picture with transparency in it, rather than a flat colour with an alpha. */
@@ -3404,6 +3797,7 @@
 						object.owned.mix = new BABYLON.Texture(data.maps.mix, context.meta.scene);
 
 					attachMix(material, object.owned.mix, data.mixRho != null ? data.mixRho : 10);
+					object.textures.mix = object.owned.mix;
 				}
 
 				if(pendingVideo)
@@ -3420,6 +3814,86 @@
 					material.enableSpecularAntiAliasing = true;
 
 				ace.setState(context, instance.record, { loaded });
+
+				operators[4].shader(context, instance, object);
+			},
+
+			/* The shader of the game's own that draws the mesh in place of the surface above (2.2.11, 2.1.6), and what is said of it. */
+			shader: (context, instance, object) => {
+
+				let data = instance.data;
+				let name = typeof data.shader === "string" && data.shader !== "" ? data.shader : null;
+
+				if(name == null) {
+
+					if(object.custom != null) {
+
+						object.custom.dispose();
+						object.custom = null;
+						object.customName = null;
+					}
+
+					object.material = object.pbr;
+
+					return;
+				}
+
+				if(object.customName !== name) {
+
+					if(object.custom != null)
+						object.custom.dispose();
+
+					object.custom = ace.shaders.surface(name, context.meta.scene, instance.path.join(".") + ".shader", context);
+					object.customName = name;
+					object.fell = null;
+
+					let report = ace.shaders.reports[name];
+
+					if(object.custom != null && report != null) {
+
+						if(report.fails == null) {
+
+							report.fails = [];
+							report.onFail = () => report.fails.forEach(act => act());
+						}
+
+						report.fails.push(() => { object.material = object.pbr; });
+					}
+				}
+
+				object.material = object.custom != null ? object.custom : object.pbr;
+
+				if(object.custom != null)
+					ace.shaders.bind(object.custom, name, data.uniforms, object.textures);
+
+				let shader = ace.shaders.state(name);
+
+				if(shader != null && (object.shaderLevel !== shader.level || object.shaderError !== shader.error)) {
+
+					object.shaderLevel = shader.level;
+					object.shaderError = shader.error;
+
+					ace.setState(context, instance.record, { shader });
+				}
+
+				/* Without the shader: what its manifest says to draw instead (a material of the host's, or nothing) */
+				if(object.custom == null && object.fell !== name) {
+
+					object.fell = name;
+
+					let fallback = ace.shaders.fallback(name);
+
+					if(fallback != null && isObject(fallback.material)) {
+
+						operators[4].apply(context, Object.assign({ }, instance, { data: Object.assign({ }, instance.data, fallback.material, { shader: undefined }) }), object);
+						object.fell = name;
+
+					} else if(fallback != null && fallback.none === true && fallback.builtin !== true) {
+
+						object.pbr.alpha = 0;
+						object.pbr.transparencyMode = BABYLON.PBRMaterial.PBRMATERIAL_ALPHABLEND;
+					}
+				}
 			},
 
 			onChange: (context, instance) => {
@@ -3439,6 +3913,8 @@
 
 				if(state != null && state.loaded === false)
 					operators[4].apply(context, instance, instance.object);
+				else if(typeof instance.data.shader === "string")
+					operators[4].shader(context, instance, instance.object);
 			},
 
 			onDestroy: (context, instance) => {
@@ -3449,7 +3925,10 @@
 					instance.object.owned != null ? instance.object.owned : { }
 				).forEach(texture => texture.dispose());
 
-				instance.object.material.dispose();
+				if(instance.object.custom != null)
+					instance.object.custom.dispose();
+
+				instance.object.pbr.dispose();
 			}
 		},
 
@@ -6523,12 +7002,20 @@
 
 			adapter.cursor(context, displayData.cursor);
 
+			/* what the game runs in and how it was started (§2.1.3); kept by the core, which puts it back after each script */
+			let launch = Object.assign(
+				{ engine: "babylon", dependent: ace.host.dependent === true, trustExternal: context.trustExternal === true },
+				typeof location !== "undefined" ? { url: String(location.href) } : { }
+			);
+
+			context.launch = launch;
+
 			let reserved = {
 				/* the state of the references the document names (loading, loaded, failed), by location (spec 2.7) */
 				/* what the game runs in and how it was started: a browser has the address (spec 2.1.3) */
 				properties: { meta: { state: {
 					references: Object.assign({ }, context.referenceState),
-					launch: Object.assign({ engine: "babylon" }, typeof location !== "undefined" ? { url: String(location.href) } : { })
+					launch: JSON.parse(JSON.stringify(launch))
 				} } },
 				utilities: {
 					time: {
@@ -7312,7 +7799,7 @@
 		}
 	};
 
-	ace.register(operators);
+	ace.register(operators.map(operator => operator.type === "text" ? ace.shaders.wrap(operator) : operator));
 
 	ace.adapter = adapter;
 

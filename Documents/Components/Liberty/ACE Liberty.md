@@ -258,7 +258,7 @@ started, as the host was given it:
 | arguments | string[] | Where the game runs as a program on a machine: the command line it was started with, as a list of strings in the form of Node's `process.argv` (the program first, then each argument as given). Absent in a browser |
 | url | string | Where the game runs in a browser: the page's address exactly as the browser holds it, as a string, in the form of `window.location.href` (query and fragment included, nothing parsed). It follows the address if the page changes it. Absent outside a browser |
 | dependent | boolean | Always present. True where the platform the game runs on puts things of its own into it, such as an avatar for each player (§2.1.7); false where the game has control of everything in it |
-| trustExternal | boolean | Always present. Whether what the host adds to the document may use the components that run code or reach beyond the scene (§2.1.7.2). False unless the one running the game turned it on, by the host's own means (a flag, a setting) |
+| trustExternal | boolean | Always present. Whether what the host adds to the document may use the components that run code or reach beyond the scene (§2.1.7.2). The `trustExternal` of the document's `world` (§2.2.22) as the document was loaded, false if it has none; later changes to it are not acknowledged |
 
 Of `arguments` and `url`, one is present, according to where the game is running; a host that has
 neither (it was started with nothing to give) omits both, and `engine`, `dependent` and
@@ -461,15 +461,21 @@ Some of what a host draws is drawn by a program for the graphics hardware, a *sh
 one picture into another by height on a `material` (§2.2.11), the grade of the whole picture
 (§2.2.15), the sway of a plant in the wind. A shader is written in a language that belongs to a
 graphics interface, not to ACE, so one written for one interface cannot run on another. This section
-says how a game keeps its shaders *with the game*, in its assets, a version for every interface it
-is to run on, so that one document and one folder of assets are the whole game on every host, and
-what an adapter does when the shader it needs is not there.
+says how a game keeps its shaders *with the game*, in its assets, an implementation for every
+interface it is to run on, so that one document and one folder of assets are the whole game on every
+host, and what an adapter does when the shader it needs is not there.
 
-A document does not name a shader. The component says what is to be drawn (a mix, a grade), and the
-*role* of the shader is the host's to know. The roles that ACE defines for the core components
-(§2.2) are:
+A game may use any shader it wants. A shader has a *name*, and any number of *implementations*: one
+for each graphics interface and language it is written for (§2.1.6.2). That is all a shader is
+required to be, and which implementation is used is the host's to choose (§2.1.6.3). A component
+that draws with a shader names it (`material.shader`, §2.2.11); the values it is given are the
+component's own (`material.uniforms`).
 
-| Role | Drawn by | Kind |
+The host has shaders of its own for what the core components draw (§2.2), each with a name. A game
+that brings a shader of one of these names has it drawn in the host's place, and it then keeps to
+the interface the name has (below). The names that ACE defines for the core components are:
+
+| Name | Drawn by | Kind |
 |---|---|---|
 | `ace.sway` | `scatter` with `sway`: the bend of a plant in the wind | hooks |
 | `ace.skin` | `scatter` with `skin`: ground paint on what stands on it | hooks |
@@ -477,9 +483,10 @@ A document does not name a shader. The component says what is to be drawn (a mix
 | `ace.mix` | a `material` with `maps.mix`: one picture into another by height | hooks |
 | `ace.grade` | `world.post.finish.grade` (§2.2.15): the grade of the whole picture | post |
 
-A component that an adapter provides beyond these has roles of its own, which its entry names.
+A component that an adapter provides beyond these has shaders of its own, whose names its entry
+gives.
 
-The kinds are:
+A shader is of one of these kinds, which says where it runs:
 
 - A **surface** shader draws a surface whole: a vertex stage and a fragment stage, with lighting and
   fog and all.
@@ -491,7 +498,7 @@ The kinds are:
 
 A game that brings shaders keeps them in a folder of its assets, `assets/content/resources/shaders/`
 (§2.5.1; relative to the page, as every location is). In it is a file `index.json`, which lists the
-*manifests*, one for each role the game brings:
+*manifests*, one for each shader the game brings:
 
     { "shaders": [ "grade.shader.json", "mix.shader.json" ] }
 
@@ -505,7 +512,7 @@ the shaders it has of its own (§2.1.6.3): the folder is only ever an addition.
 A manifest is JSON:
 
     {
-    	"role": "ace.grade",
+    	"name": "ace.grade",
     	"version": 1,
     	"kind": "post",
     	"interface": {
@@ -525,12 +532,13 @@ A manifest is JSON:
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| role | string | — | The role the manifest is for (above) |
-| version | integer | — | The version of the role's *interface*: it grows when what a host must bind changes. A host that does not know the version of a role does not use the manifest (§2.1.6.3) |
+| name | string | — | The name of the shader the manifest is for |
+| version | integer | — | For a name the host defines (above): the version of its *interface*, which grows when what a host must bind changes. A host that does not know the version of such a name does not use the manifest (§2.1.6.3). Absent from a game's own shader |
 | kind | string | — | `"surface"`, `"hooks"` or `"post"` |
-| interface | object | — | The contract that every variant keeps (below) |
-| variants | list | [] | The ways of drawing the role, one for each pair of `backend` and `language` the game has (below) |
+| interface | object | — | The contract that every implementation keeps (below) |
+| variants | list | [] | The implementations of the shader, one for each pair of `backend` and `language` the game has (below) |
 | fallback | object | `{ "builtin": true }` | What is done when no variant can be used (below) |
+| displacement | object | — | A shader that moves the surface it draws, and means physics and queries to see it moved, gives here `{ language, file }`: the function of §2.1.6.5 |
 
 **interface**
 
@@ -545,6 +553,12 @@ A host binds by these names and by nothing else, so that a variant in any langua
 values. A variant shall not need a uniform or a sampler that the interface does not name; it may
 leave one unused.
 
+For a shader of a game's own, a host sets these by name where the interface declares them: `world`,
+`view`, `projection` and `worldViewProjection` (`mat4`: the matrices of the thing drawn, of the
+camera, and of both), `cameraPosition` (`vec3`, in the world) and `time` (`float`, the `elapsed` of
+the `time` component, §2.2.21). Any other uniform is set from the `uniforms` of the component that
+draws.
+
 **variants**
 
 | Field | Type | Default | Meaning |
@@ -554,7 +568,7 @@ leave one unused.
 | vertex, fragment | string | — | The files of a `"surface"` or a `"post"` (a post has `fragment` only), as locations relative to the manifest |
 | shader | string | — | The file of a language whose shaders are one file (`"gdshader"`), in place of `vertex` and `fragment` |
 | hooks | string | — | The file of a `"hooks"` shader (below) |
-| source | string | — | The file the variant was *made from*, where one was: a tool may make the variants of a role from a single shader written in a language of its own. A host ignores it; it is for authors, so that a variant that was made can be made again. A variant that a person wrote has none |
+| source | string | — | The file the variant was *made from*, where one was: a tool may make the variants of a shader from a single shader written in a language of its own. A host ignores it; it is for authors, so that a variant that was made can be made again. A variant that a person wrote has none |
 | binary | object | — | A shader already built for the hardware: `{ format, file, of }`. `of` is `"sha256:"` and the hash, in hex, of the file the variant names |
 
 A `backend` identifies a graphics interface by a name. The names ACE gives are `"webgl"` (WebGL 2,
@@ -577,66 +591,87 @@ wrote is put before one that was made.
 
 | Field | Type | Meaning |
 |---|---|---|
-| builtin | boolean | Draw with the host's own shader for the role. This is the default |
+| builtin | boolean | Draw with the host's own shader of the name, if it has one, and otherwise as the component would without a shader. This is the default |
 | material | object | Draw with an ordinary material of the host, with this data (§2.2.11), in place of the shader: a flat colour or a baked picture |
 | none | boolean | Do not draw what needs the shader |
 
-A host that has a shader of its own for the role always uses it (`builtin`), whatever `fallback`
-says; `material` and `none` are for a host that has none (§2.1.6.3, step 4).
+A host that has a shader of its own of the name always uses it when no implementation can be used
+(`builtin`), whatever `fallback` says; `material` and `none` are for a host that has none (§2.1.6.3,
+step 4).
 
 ##### 2.1.6.3 - Choosing, and Doing Without
 
 A host has a list, in order of preference, of the pairs of `backend` and `language` it can use. For
-each role it needs, it goes down that list and takes:
+each shader it needs, it goes down that list and takes:
 
 1. The first variant of the manifest, in the manifest's order, for the first pair it prefers that
    the manifest has. If that variant's binary is usable, the binary.
 2. If that did not load (the file is missing, or the hardware's compiler refused it, with the error
    kept), the next variant that fits, and so on.
 3. When no variant fits or none loads, the manifest's `fallback`.
-4. When there is no manifest for the role, or its `version` is not one the host knows, or it cannot
-   be read, the host's own shader (`builtin`), which a host shall have for every role it draws, as
-   its last resort. A host that cannot draw a role at all (one without custom shaders) uses the
-   `fallback` of the manifest, and with no manifest does without the shader as the component's own
-   description allows (a surface is drawn in a flat colour).
+4. When there is no manifest for the name, or it is for a name the host defines and its `version`
+   is not one the host knows, or it cannot be read, the host's own shader of the name (`builtin`),
+   which a host shall have for every name it defines, as its last resort. For a shader of a game's
+   own, which the host has none of, or for a host that cannot draw with shaders at all, the
+   `fallback` of the manifest, and with no manifest the component is drawn as it would be without a
+   shader (a surface is drawn in a flat colour).
 
-A host may read the folder only when a role is first needed, so long as the choice is made before
-anything that uses it is shown. A host need not support every kind; one that does not use a role of
-a kind takes step 4 for it.
-
-The choice is made once, when the shader is first needed, and is not made again unless the
-component is made again. A document runs the same whichever is chosen; only how it looks differs.
-
-The component that draws with a shader reports the choice in its state, as `shader`:
+A host may read the folder only when a shader is first needed, so long as the choice is made before
+anything that uses it is shown. A host need not support every kind; one that does not use a shader
+of a kind takes step 4 for it.
 
 **state**
 
 | Field | Type | Meaning |
 |---|---|---|
-| shader | object | `{ role, level, backend, language, file, error }` |
+| shader | object | `{ name, level, backend, language, file, error }` |
 
 and `shader` has these:
 
 | Field | Type | Meaning |
 |---|---|---|
-| role | string | The role |
+| name | string | The name of the shader |
 | level | string | `"variant"` (a variant of the manifest was used), `"binary"` (a binary of one was), `"fallback"` or `"builtin"` |
 | backend, language | string | Of the variant used, when `level` is `"variant"` or `"binary"` |
 | file | string | The file that was used, when there was one |
 | error | string | The first reason for a variant not being used (the compiler's words, or that the file was not found), when one was passed over. Absent when all went well |
+| displaced | boolean | Whether physics and queries use the surface as the shader's `displacement` moves it (§2.1.6.5) |
 
 ##### 2.1.6.4 - Limits
 
 A shader changes how a thing looks and never what it is: it shall not change positions that the
-document's physics or queries use, and a host does not read anything back from one.
+document's physics or queries use, and a host does not read anything back from one. A shader that
+means to move a surface for them too says how, in a form the host can run itself (§2.1.6.5).
 
 A shader runs on the hardware of whoever plays, and one that takes too long may stop a frame. A host
 that finds that one does (a compile that does not end, a frame that does not) shall give it up for
 the next choice and say so in `error`.
 
-A manifest that is wrong in any way (not JSON, a role the host does not know, a variant that names
+A manifest that is wrong in any way (not JSON, a variant that names
 no files) is passed over and is an `error` of the component that needed it, never a failure of the
 document.
+
+##### 2.1.6.5 - Displacement That Physics Sees
+
+A shader that moves vertices (a wave, a flag, a tree in the wind) is drawn moved, and by §2.1.6.4
+nothing else sees it moved: a collider and a query meet the surface where the mesh put it. A shader
+opts in to being seen by giving `displacement` in its manifest: `{ "language": "js", "file":
+"wave.displace.js" }`, the file a location relative to the manifest. The language is one the host
+runs as it runs a script (§2.1.4), and a host that cannot run it does not use the shader at all but
+takes the choice of §2.1.6.3 without it, so that a document runs the same whichever host plays it.
+
+The file is the body of a function of three parameters: `position`, a vec3 of a point of the surface
+in the mesh's own space, before it is moved; `uniforms`, the object that the component draws with
+(its `uniforms`, §2.1.6.2); and `time`, the time of the game in seconds (the `elapsed` of the `time`
+component, §2.2.21). It returns the vec3 that the point is moved to. It is pure: it reads nothing
+else, in particular nothing of the document, and gives the same answer for the same three values.
+
+The function is authoritative. The shader's implementations draw what it says, and where one draws
+something else the game is still played by the function. Where a collider takes its shape from the
+sibling mesh geometry (§2.2.6), and where a `query` meets that mesh (§2.2.16), the geometry is the
+surface as the function moves it, the whole surface made again as often as the function's answer
+changes, which a host may do no oftener than each fixed step. `state.shader.displaced` (§2.1.6.3)
+says whether the host did so.
 
 #### 2.1.7 - Dependent and Independent Hosts
 
@@ -1120,6 +1155,8 @@ opaque white material is used. Materials are shared across entities by reference
 | maps | object | — | `{ base, normal, metallic, roughness, emissive, occlusion, mix }`. `mix` is a second picture (a location string only) that takes the place of `base` high on a mesh and passes into it lower down, by the height of each point in the world (§ below `mixRho`) |
 | mixRho | number | 10 | With `maps.mix`: the mix picture is all there is down to a quarter of `mixRho` below the height of the mesh's own origin, and has passed into `base` altogether by one and seven tenths of it below that. For the grass on the top of a floating island and the rock under it, with no line between. The pictures are laid by where each point is (the mesh's own `uvs`), so they do not stretch with the shape; the height is read in the world, not from the vertices' colours (which a mesh with alpha would draw translucent) |
 | target | string | — | Named material slot of a loaded model to override |
+| shader | string | — | The name of a shader (§2.1.6) that draws the mesh in place of the host's own material. The shader is the game's own, with an implementation for each interface it is to run on |
+| uniforms | object | — | Name to value: the values the shader reads, set by the name the shader's manifest gives them (`interface.uniforms`, §2.1.6.2). The pictures of `maps` are bound as the manifest's `samplers`, by their names in `maps` |
 
 Each value of `maps` is either a literal location string or a texture reference of the form
 `{ "texture": <element path> }`.
@@ -1264,6 +1301,8 @@ world's depth: they are hidden by what is nearer than them and by nothing that i
 | blend | string | "add" | "add" or "standard" |
 | timeScale | number | 0.016 | Simulation seconds per frame |
 | local | boolean | false | Particles move with the entity |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
 **state**
 
@@ -1282,6 +1321,10 @@ already), then one grading pass (a filmic tone curve in linear light, cool shado
 highlights as RGB multipliers, a vignette, a sharpen, and a little grain). It applies to the active
 camera, and not while a camera is presenting in an immersive session. `fog`, `post`, `finish` and
 `sky` take effect in place when they alone change, so a document may change them every frame.
+
+`world.post.finish.shaders` is a list of `{ shader, uniforms }`: each a post shader (§2.1.6), the
+game's own, run over the finished picture in order after the grading pass. The picture drawn so far
+is the sampler `scene` of its manifest (§2.1.6.2), and `uniforms` are the values it reads.
 
 #### 2.2.16 - query
 
@@ -1386,6 +1429,8 @@ forest is a few hundred triangles. A chunk beyond the last range is not drawn.
 | sway | object | — | Wind. `{ amount, speed, scale }`: the tops of the instances are blown about by up to `amount` metres at `speed` radians a second, the swell varying over the ground at `scale` radians a metre. A vertex moves in proportion to the square of its height above its instance's origin (full at half a metre and over), so roots stay put. Done where vertices are placed, so it costs nothing per instance |
 | skin | object | — | `{ base, tile, desaturate, shade, tint, soften, blend }`: the instances are painted, whatever their models carry, with the picture `base`, laid on in the world from three directions so that it runs on from one instance into the next and into the ground, `tile` metres to the repeat (default 8), drained of `desaturate` (0.4) of its colour and multiplied by `shade` (1) and by `tint` (a colour, white: to match what lights the ground). Their own relief and shine are dropped, and their normals are turned `soften` (0.35) of the way toward straight up, so they are lit as smoothly as the ground. As the ground's own rock does, they fade over `blend` metres (340) to the picture's average colour with distance, so rocks laid over a mountain belong to it |
 | lit | string | — | `"up"`: the back of a surface is lit as its front is, as foliage that faces the sky whichever side is seen. Otherwise a surface seen from behind is lit as a back |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
 A chunk is built whole when the viewer comes within range of it, so a scatter of fine, dense detail
 (grass) is cut into small chunks, and a scatter of large things into large ones.
@@ -1450,6 +1495,8 @@ The string to show is the utility's `content`.
 | leading | number | 1.2 | Line height multiplier |
 | billboard | string | "none" | As per mesh |
 | order | integer | 0 | Draw layer, as for a mesh (§2.2.12) |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
 **state**
 
@@ -1530,6 +1577,7 @@ document (a package directly in the root). Ignored elsewhere.
 | physics | string | — | "character" asks for the collision support that `character` components (§2.2.5) need. A document names a capability, never an engine. Where it cannot be supplied, `character.state.available` is false, and the document should move itself as it would without it |
 | boot | object | — | How the game presents itself while it starts: `{ title, shaders, fonts: [{ family, src, weight }], loading: { title, status, percent, ready, background, color, muted, track, bar, titleFont, bodyFont, minimum, timeout, warm, done, start } }`. `title` is the window's title. `shaders` is the location of the game's shaders folder (§2.1.6.1), or `false` for none (default `assets/content/resources/shaders/`). `fonts` are loaded before the world is made, so text drawn in them uses them. `loading` is a cover shown until the world is made, with its own title, colours and fonts; it stays up to `warm` seconds more (6 if not given) while the shaders of everything that can be drawn are built, since otherwise each is built, with everything stopping, the first time its surface is seen. When `start` (a string) is given, the cover stays after the world is made and shows a button with that text, and goes when it is clicked (a page that has not been clicked cannot play sound, and a world that began without a click would be silent); `done` (default none) is shown over the button in place of `ready`. The status reads `status`, a colon, and `n of m.` (or, when `percent` is true, the share done as a whole number rounded down, such as `42%`) until the world is ready, then `ready` for good. When absent, the game just starts |
 | locked | boolean | false | Asks the host to put nothing of its own into the game, such as an avatar for each player (§2.1.7.3) |
+| trustExternal | boolean | false | Lets what the host adds to the game use the components that run code or reach beyond the scene (§2.1.7.2). Read once, as the document is loaded, and reported in `launch.trustExternal` (§2.1.3); a later change to it is not acknowledged |
 | origin | reference[] | — | An entity, named as a path, that the view is measured from. Where the world is far larger than a display's numbers can hold, every entity at the top of the document is drawn at its position *minus* that entity's, so what is near the viewer is drawn precisely wherever it is. Positions in the document are unchanged and kept at full precision. Absent, nothing is moved |
 
 A document with gravity (the default) has a physics simulation; a document with `gravity: null` has
@@ -2124,8 +2172,10 @@ and the puffs of each far to near.
 | seed | integer | 7 | Which sky |
 | lit, shade | color | | Sunlit and shadowed colours |
 | opacity | number | 1 | Greatest opacity of a puff |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
-*Shader.* Its surface is drawn by the role `ace.puff` (§2.1.6), of the kind `surface`.
+*Shader.* Its surface is drawn by the shader `ace.puff` (§2.1.6), of the kind `surface`.
 
 #### 2.4.2 - planet
 
@@ -2154,6 +2204,8 @@ lit by `star` components. `kind` is `"telluric"` (the default) or `"gas"`.
 | barren | number | 0 (1 where there is no atmosphere) | 0 to 1: how much of the ground that would be grass is bare dust instead |
 | detail | number | 2.4 | How near the viewer must be, in pieces' sizes, for a piece to be made finer |
 | maxLevel | integer | 15 | The finest a piece may be made |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
 **state**
 
@@ -2166,7 +2218,7 @@ lit by `star` components. `kind` is `"telluric"` (the default) or `"gas"`.
 | latitude, longitude | number | In radians |
 | chunks, queued | integer | How many pieces are made, and how many are wanted and not yet made |
 
-*Shader.* Its surfaces are drawn by the roles `ace.surface`, `ace.ocean`, `ace.atmosphere`,
+*Shader.* Its surfaces are drawn by the shaders `ace.surface`, `ace.ocean`, `ace.atmosphere`,
 `ace.planetclouds`, `ace.gas` and `ace.rings` (§2.1.6), each of the kind `surface`.
 
 #### 2.4.3 - star
@@ -2183,6 +2235,8 @@ A sun: a lit ball with a glow, whose colour comes from its temperature. Other th
 | seed | number | 0 | Of the surface's grain |
 | kind | string | "star" | `"blackhole"` gives off no light and a dark centre with a glow around it |
 | glowRadius | number | — | Overrides how far the glow reaches |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
 **state**
 
@@ -2192,7 +2246,7 @@ A sun: a lit ball with a glow, whose colour comes from its temperature. Other th
 | luminosity | number | Relative to the Sun |
 | radius | number | In metres |
 
-*Shader.* Its body and its glow are drawn by the roles `ace.star` and `ace.glow` (§2.1.6), each of
+*Shader.* Its body and its glow are drawn by the shaders `ace.star` and `ace.glow` (§2.1.6), each of
 the kind `surface`.
 
 #### 2.4.4 - starfield
@@ -2208,8 +2262,10 @@ viewer and is drawn behind everything.
 | density | number | 1 | How many stars; 0 shows none |
 | band | number | 1 | How bright the band of the galaxy is |
 | axis | vec3 | [0,1,0] | The pole of the band |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
-*Shader.* Its stars are drawn by the role `ace.starfield` (§2.1.6), of the kind `surface`.
+*Shader.* Its stars are drawn by the shader `ace.starfield` (§2.1.6), of the kind `surface`.
 
 #### 2.4.5 - terrain
 
@@ -2244,6 +2300,8 @@ straight down) are the rules for a terrain.
 | blend | number | 320 | Distance at which a layer has faded to its average colour |
 | grassTint | color | [1,1,1] | Multiplies the grass layer |
 | fade | vec2 | — | `[from, to]` in metres: the ground is increasingly transparent from `from` away from the viewer and gone at `to`, measured to each part of the ground, so the far side of a landscape goes before the near side. Absent, the ground is always whole. A water (§2.4.6) told the same distances (its `terrain.fade`) lays open sea where the ground has gone |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
 Heights are exact only if the image is a plain 8-bit PNG: a height is two bytes, one step of the
 high byte is metres of ground, and a picture that has been through a browser's colour handling can
@@ -2265,7 +2323,7 @@ lies only where it is not.
 | resolution | vec2 | Samples across and down |
 | error | string | Present only on failure |
 
-*Shader.* Its ground is drawn by the role `ace.terrain` (§2.1.6), of the kind `surface`.
+*Shader.* Its ground is drawn by the shader `ace.terrain` (§2.1.6), of the kind `surface`.
 
 #### 2.4.6 - water
 
@@ -2286,6 +2344,8 @@ refraction allows, and beyond it `under`. Both sides take the scene's fog.
 | terrain | object | | `{ height, size, elevation, resolution, floor, center, fade }`: the height image, how wide it is, what 0 and 1 mean, its side in samples, the level of the sea floor past its edge, and the world x, z the image is centred on (default 0, 0). `fade` is `[from, to]`, the same distances as the terrain's own (§2.4.5) |
 | terrain2 | object | | A second image of the same kind (`{ height, size, elevation, resolution, center, fade }`) for a second island; the depth of water is read from whichever covers the point, and from the floor level where neither does |
 | maps | list | | Up to four more images of the same kind as `terrain2`, for as many more islands; each has its own height image, box, `fade` and, where it fades, its own sheet of open sea. A map is read whether or not its island is in the scene (an island brought in when near, §2.1.5, has its shores in the sea from the first), so the sea is shaded by it from the distance at which the island is fetched |
+| shader | string | — | The name of a shader (§2.1.6) that draws it in place of the host's own |
+| uniforms | object | — | Name to value: the values the shader reads, by the names its manifest gives them (§2.1.6.2) |
 
 Where land is above the sea, the sea is not drawn: that is how an island stands out of it. Where an
 island has a `fade`, the sea takes the island's place as it fades: over the land, the shoals and the
@@ -2293,7 +2353,7 @@ surf round it, the sea is open sea by the time the island is gone, so nothing of
 to see through to what is behind. The distances are measured from the viewer to the fragment being
 drawn, so sea and ground agree at every point.
 
-*Shader.* Its sea is drawn by the role `ace.water` (§2.1.6), of the kind `surface`.
+*Shader.* Its sea is drawn by the shader `ace.water` (§2.1.6), of the kind `surface`.
 
 ### 2.5 - Optional Conventions
 

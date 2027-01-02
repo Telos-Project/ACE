@@ -1270,6 +1270,7 @@ func _update_one(instance: Dictionary) -> void:
 			"world":
 				_ops.bind_sky(self, instance, instance["object"])
 				_ops.bind_grade(self, instance, instance["object"])
+				_ops.bind_finish_shaders(self, instance, instance["object"])
 			"mesh": _ops.bind_material(self, instance, instance["object"])
 			"body": _update_body(instance)
 			"terrain": terrain.update(self, instance)
@@ -1381,7 +1382,27 @@ var _refs: Dictionary = {}
 func _launch() -> Dictionary:
 	var arguments = [OS.get_executable_path()]
 	arguments.append_array(OS.get_cmdline_args())
-	return {"engine": "godot", "arguments": arguments}
+	_launch_kept = {"engine": "godot", "dependent": _doc.dependent, "trustExternal": _doc.trust_external, "arguments": arguments}
+	return _launch_kept.duplicate(true)
+
+
+## What `launch` says is fixed for the run (spec 2.1.3): it is put back as it was, after each script.
+var _launch_kept: Dictionary = {}
+
+
+func _keep_launch() -> void:
+	if _launch_kept.is_empty() or not (data is Dictionary):
+		return
+
+	var holder = data
+
+	for name in ["packages", _doc.RESERVED, "properties", "meta", "state"]:
+		if not (holder.get(name) is Dictionary):
+			holder[name] = {}
+
+		holder = holder[name]
+
+	holder["launch"] = _launch_kept.duplicate(true)
 var _refs_asked: Array = []
 
 
@@ -2014,6 +2035,7 @@ func _run_scripts(phase: String) -> void:
 
 		var began = Time.get_ticks_usec()
 		var outcome = _scripts.run(self, current, data)
+		_keep_launch()
 		_laps["script " + str(entry["id"])] = float(_laps.get("script " + str(entry["id"]), 0.0)) + (Time.get_ticks_usec() - began) / 1000.0
 
 		if outcome.get("error") != null:
@@ -2042,6 +2064,7 @@ func _run_scripts(phase: String) -> void:
 		if str(current["data"].get("output", "patch")) == "override":
 			data = output
 			dirty = true
+			_keep_launch()
 		else:
 			## Asked before the patch is put in, of the document as it was: a
 			## change that goes into the data of what is there leaves the walk
@@ -2050,6 +2073,7 @@ func _run_scripts(phase: String) -> void:
 				dirty = true
 
 			_doc.merge(data, output)
+			_keep_launch()
 
 	## The document is walked again once, after the last script, and not
 	## between each pair of them.

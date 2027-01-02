@@ -13,7 +13,7 @@ namespace Ace
 	{
 		readonly Rt rt;
 		readonly Engine eng;
-		readonly JsValue fnParse, fnStr, fnMerge;
+		readonly JsValue fnParse, fnStr, fnMerge, fnLaunch;
 		readonly Mirror mirror;
 		readonly Dictionary<string, KeyValuePair<string, JsValue>> compiled = new Dictionary<string, KeyValuePair<string, JsValue>>();
 
@@ -41,6 +41,10 @@ namespace Ace
 					}
 					return t;
 				};
+				globalThis.__launch = function(s, l) {
+					var p = s.packages = s.packages || {}; var e = p.engine = p.engine || {}; var o = e.properties = e.properties || {};
+					var m = o.meta = o.meta || {}; var t = m.state = m.state || {}; t.launch = l;
+				};
 				globalThis.console = (function() {
 						function say(level) { return function() {
 							var p = [];
@@ -57,6 +61,7 @@ namespace Ace
 			fnParse = eng.GetValue("__parse");
 			fnStr = eng.GetValue("__str");
 			fnMerge = eng.GetValue("__merge");
+			fnLaunch = eng.GetValue("__launch");
 			mirror = new Mirror(eng);
 		}
 
@@ -64,7 +69,7 @@ namespace Ace
 		static JsValue S(string s) { return new JsString(s); }
 
 		/// <summary>Runs the scripts of a phase. With `again`, the state the last run left is used as it is: a fixed step that follows another in one frame sees the document the previous step left.</summary>
-		public void Run(string phase, bool again = false)
+		public bool Run(string phase, bool again = false)
 		{
 			var scripts = new List<Rec>();
 			var helpers = new List<Rec>();
@@ -74,7 +79,7 @@ namespace Ace
 				if (r.Bool("helper", false)) { helpers.Add(r); continue; }
 				if (r.Str("phase", "update") == phase) scripts.Add(r);
 			}
-			if (scripts.Count == 0) return;
+			if (scripts.Count == 0) return false;
 			Comparison<Rec> byOrder = (a, b) => { int c = a.Num("order", 0).CompareTo(b.Num("order", 0)); return c != 0 ? c : string.CompareOrdinal(a.Key, b.Key); };
 			scripts.Sort(byOrder);
 			helpers.Sort(byOrder);
@@ -112,6 +117,7 @@ namespace Ace
 					lap("js.prep");
 					JsValue ret = Call(fn, arg, pathJs);
 					lap("js.call");
+					Keep(state);
 					string patchText = null;
 					if (ret.IsString()) patchText = ret.AsString();
 					else if (!ret.IsUndefined() && !ret.IsNull()) patchText = Call(fnStr, ret).AsString();
@@ -129,6 +135,7 @@ namespace Ace
 								structural = J.MergeStructural;
 								if (state != null) Call(fnMerge, state, Call(fnParse, S(patchText)));
 							}
+							Keep(state);
 							dirty = true;
 							lap("js.patch");
 							if (structural) rt.Collect();
@@ -146,6 +153,14 @@ namespace Ace
 				target.State["duration"] = sw.Elapsed.TotalSeconds;
 				if (err != null && rt.Frame < 4) UnityEngine.Debug.LogWarning("[ace] script " + r.Key + ": " + err);
 			}
+			return true;
+		}
+
+		/// <summary>What `launch` says is fixed for the run (spec 2.1.3): put back as it was in the document, and in the mirror a script was given, after each script.</summary>
+		void Keep(JsValue state)
+		{
+			rt.KeepLaunch();
+			if (state != null && rt.LaunchText != null) Call(fnLaunch, state, Call(fnParse, S(rt.LaunchText)));
 		}
 
 		JsValue Compile(Rec r, string code)

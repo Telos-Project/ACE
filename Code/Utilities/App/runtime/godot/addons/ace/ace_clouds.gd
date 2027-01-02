@@ -6,7 +6,7 @@ extends RefCounted
 
 func create(runtime, instance: Dictionary) -> Dictionary:
 	var data: Dictionary = instance["data"]
-	var held = runtime.shaders.role(runtime, "ace.puff")
+	var held = runtime.shaders.chosen(runtime, data, "ace.puff")
 	var object = {"holder": runtime.node_for(instance["entity"]), "report": held["report"], "field": null, "built": null, "sorted": null, "count": 0, "disabled": held["shader"] == null}
 
 	runtime.set_state(instance["record"], {"shader": held["report"]})
@@ -39,6 +39,7 @@ func create(runtime, instance: Dictionary) -> Dictionary:
 	var drawn = MultiMeshInstance3D.new()
 	drawn.name = "clouds"
 	drawn.multimesh = multi
+	runtime.shaders.give(material, data)
 	drawn.material_override = material
 	drawn.extra_cull_margin = 100000.0
 	drawn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

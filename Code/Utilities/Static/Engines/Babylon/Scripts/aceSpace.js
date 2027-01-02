@@ -1834,7 +1834,7 @@
 		void local; void dir;
 	};
 
-	ace.register([starfield, star, planet]);
+	ace.register([starfield, star, planet].map(operator => ace.shaders.wrap(operator)));
 
 	};
 

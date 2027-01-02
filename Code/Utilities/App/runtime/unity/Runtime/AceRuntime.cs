@@ -154,6 +154,25 @@ namespace Ace
 		Dictionary<string, string> loading = new Dictionary<string, string>();
 		public Action<Rt> OnFrame;
 		public string StorageDir = Application.persistentDataPath;
+
+		// What kind of host this is (spec 2.1.7), and whether what the host adds may be trusted (2.1.7.2). A player gives the game everything in it.
+		public bool Dependent = false, TrustExternal = false;
+		// What `launch` says, as text: fixed for the run, and put back after each script (2.1.3).
+		public string LaunchText;
+		static readonly HashSet<string> Dangerous = new HashSet<string> { "script", "capture", "command", "http", "listen", "serial", "socket", "speech", "storage" };
+		bool Foreign(ICollection<string> tags)
+		{
+			bool only = tags.Contains("dependent"), never = tags.Contains("independent");
+			return (only && never) || (only && !Dependent) || (never && Dependent);
+		}
+		HashSet<string> known;
+		public void KeepLaunch()
+		{
+			if (LaunchText == null) return;
+			var l = Json.Parse(LaunchText) as Dictionary<string, object>;
+			var st = J.Ensure(J.Ensure(J.Ensure(J.Ensure(J.O(Root["packages"]), "engine"), "properties"), "meta"), "state");
+			st["launch"] = l;
+		}
 		public readonly Queue<Action> Late = new Queue<Action>();
 
 		public void Load(string gamePath)
@@ -239,6 +258,20 @@ namespace Ace
 		}
 		HashSet<string> loggedErrors = new HashSet<string>();
 
+		void UpdateBodies()
+		{
+			foreach (var op in Ops)
+			{
+				if (!(op is BodyOp)) continue;
+				foreach (var r in Recs)
+					if (r.Type == op.Type)
+					{
+						Inst i;
+						if (Insts.TryGetValue(r.Key, out i)) { try { op.Update(this, r, i); } catch (Exception ex) { Fail(r, "update", ex); } }
+					}
+			}
+		}
+
 		void Simulate(double dt)
 		{
 			Spent = Math.Min(Spent + dt, Step * 4);
@@ -246,9 +279,12 @@ namespace Ace
 			while (Spent >= Step - 1e-9)
 			{
 				Spent -= Step;
-				Js.Run("step", again); again = true;
+				bool ran = Js.Run("step", again); again = true;
+				// what the step scripts changed reaches the bodies, and the consumables are spent, before the step is taken; the bodies are reported again after it (2.1.2.6)
+				if (ran) { Reconcile(); UpdateBodies(); foreach (var e in Ents) WriteEntityState(e); }
 				Physics.SyncTransforms();
 				Physics.Simulate((float)Step);
+				if (ran) { UpdateBodies(); foreach (var e in Ents) WriteEntityState(e); }
 			}
 		}
 
@@ -283,7 +319,9 @@ namespace Ace
 			st["references"] = refs;
 			// what the game runs in and how it was started (spec 2.1.3): the engine, and the command line as process.argv has it
 			var argv = new List<object>(); foreach (var a in Environment.GetCommandLineArgs()) argv.Add(a);
-			st["launch"] = new Dictionary<string, object> { { "engine", "unity" }, { "arguments", argv } };
+			var launch = new Dictionary<string, object> { { "engine", "unity" }, { "dependent", Dependent }, { "trustExternal", TrustExternal }, { "arguments", argv } };
+			LaunchText = Json.Write(launch);
+			st["launch"] = launch;
 			var uts = J.Ensure(eng, "utilities");
 			var time = J.Ensure(J.Ensure(J.Ensure(uts, "time"), "properties"), "state");
 			double scale = J.Num(J.Obj(J.Obj(uts["time"], "properties"), "data"), "scale", 1.0);
@@ -333,10 +371,49 @@ namespace Ace
 		public bool NeedCollect = true;
 		Vector3 PrevPointer; bool HavePointer;
 
+		bool trustRead;
+
+		/// <summary>Whether what the host adds is trusted is what the document said when it was loaded: the `trustExternal` of its `world` (2.2.22). Read once, not again.</summary>
+		static Dictionary<string, object> WorldIn(Dictionary<string, object> utilities)
+		{
+			if (utilities == null) return null;
+			foreach (var u in utilities)
+			{
+				var props = J.Obj(u.Value, "properties");
+				if (props == null) continue;
+				var tags = J.StrList(J.Get(props, "tags"));
+				if (tags.Contains("telos-ace") && tags.Contains("world")) return props;
+			}
+			return null;
+		}
+
+		/// <summary>The `world` of 2.2.22: in the root entity or in a package directly in the root, the first found.</summary>
+		bool Trusts()
+		{
+			var found = WorldIn(J.Obj(Root, "utilities"));
+			var pks = J.Obj(Root, "packages");
+			if (found == null && pks != null)
+				foreach (var kv in pks)
+				{
+					if (kv.Key == "engine" || kv.Key == "external") continue;
+					var pkg = kv.Value as Dictionary<string, object>;
+					if (pkg == null) continue;
+					var meta = J.Obj(J.Obj(pkg, "properties"), "meta");
+					if (Foreign(meta == null ? new List<string>() : J.StrList(J.Get(meta, "tags")))) continue;
+					found = WorldIn(J.Obj(pkg, "utilities"));
+					if (found != null) break;
+				}
+			var data = found == null ? null : J.Obj(found, "data");
+			return data != null && data.ContainsKey("trustExternal") && data["trustExternal"] is bool && (bool)data["trustExternal"];
+		}
+
 		public void Collect()
 		{
+			if (!trustRead) { trustRead = true; TrustExternal = Trusts(); }
 			Recs.Clear(); Ents.Clear(); RecByKey.Clear(); EntByKey.Clear();
 			var pk = J.O(Root["packages"]);
+			// what a host adds is its own: a package of that name in the document is discarded on load (2.1.7.2)
+			if (!Dependent) pk.Remove("external");
 			var top = new List<string>(pk.Keys);
 			foreach (var k in top)
 			{
@@ -345,7 +422,7 @@ namespace Ace
 			}
 		}
 
-		bool Walk(Dictionary<string, object> parentPkgs, string key, List<string> basePath, Ent parent)
+		bool Walk(Dictionary<string, object> parentPkgs, string key, List<string> basePath, Ent parent, bool hidden = false, bool external = false)
 		{
 			object v = parentPkgs[key];
 			var path = new List<string>(basePath) { key };
@@ -359,6 +436,9 @@ namespace Ace
 			e.Data = J.Ensure(meta, "data");
 			e.State = J.Ensure(meta, "state");
 			foreach (var t in J.StrList(J.Get(meta, "tags"))) e.Tags.Add(t);
+			// a thing tagged for one kind of host is not acknowledged on the other; the tag holds for all beneath it (2.1.7.1)
+			hidden = hidden || Foreign(e.Tags);
+			external = external || e.Tags.Contains("external");
 			var uts = J.Obj(pkg, "utilities");
 			if (uts != null)
 			{
@@ -372,6 +452,9 @@ namespace Ace
 					string type = null;
 					foreach (var t in tags) if (t != "telos-ace") { type = t; break; }
 					if (type == null) continue;
+					// not acknowledged here: a utility without the tag (2.1.1.1), still in the document
+					if (hidden || Foreign(tags)) continue;
+					if ((external || tags.Contains("external")) && Dangerous.Contains(type) && !TrustExternal) continue;
 					var r = new Rec { Key = e.Key + "." + kv.Key, Type = type, Name = kv.Key, Ent = e, Node = node, Props = p, Data = J.Ensure(p, "data"), State = J.Ensure(p, "state"), Source = J.Get(node, "source"), Content = J.Get(node, "content") };
 					e.Comps.Add(r);
 				}
@@ -382,7 +465,7 @@ namespace Ace
 			foreach (var r in e.Comps) { Recs.Add(r); RecByKey[r.Key] = r; }
 			var kids = J.Obj(pkg, "packages");
 			if (kids != null)
-				foreach (var k in new List<string>(kids.Keys)) Walk(kids, k, path, e);
+				foreach (var k in new List<string>(kids.Keys)) Walk(kids, k, path, e, hidden, external);
 			return true;
 		}
 
@@ -424,6 +507,9 @@ namespace Ace
 		void Reconcile()
 		{
 			foreach (var i in Insts.Values) i.Seen = false;
+			// a type this host does not know has no effect, and says so (2.1.1.1)
+			if (known == null) { known = new HashSet<string> { "script" }; foreach (var op in Ops) known.Add(op.Type); }
+			foreach (var r in Recs) if (!known.Contains(r.Type)) r.State["supported"] = false;
 			var seenGo = new HashSet<string>();
 			foreach (var e in Ents)
 			{

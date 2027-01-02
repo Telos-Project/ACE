@@ -9,6 +9,7 @@
 #include "HAL/PlatformProcess.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Base64.h"
 #include "Misc/Paths.h"
 #include "Camera/CameraComponent.h"
 #include "Components/AudioComponent.h"
@@ -132,7 +133,7 @@ public:
 class FParticlesOp : public FAceOp
 {
 public:
-	struct FSim { struct FP { FVector Pos, Vel; float Age, Life, Size; }; TArray<FP> P; double Carry = 0; FRandomStream Rng{ 7 }; };
+	struct FSim { struct FP { FVector Pos, Vel; float Age, Life, Size; }; TArray<FP> P; double Carry = 0; FRandomStream Rng{ 7 }; FVector Last = FVector::ZeroVector; bool HaveLast = false; };
 	virtual FString Type() const override { return TEXT("particles"); }
 	virtual int Order() const override { return 30; }
 	virtual void Create(UAceSubsystem& Rt, FAceRec& R, FAceInst& I) override
@@ -152,7 +153,7 @@ public:
 	static void Range(const FAceRec& R, const TCHAR* K, double A, double B, double& Lo, double& Hi) { double V[2] = { A, B }; AceJ::Vec(AceJ::Get(R.Data, K), 2, V); Lo = V[0]; Hi = V[1]; }
 	void Apply(FAceRec& R, UInstancedStaticMeshComponent* M)
 	{
-		bool Add = R.Str(TEXT("blend"), TEXT("alpha")) == TEXT("add");
+		bool Add = R.Str(TEXT("blend"), TEXT("add")) == TEXT("add");
 		FLinearColor A = AceCv::Color(AceJ::Get(R.Data, TEXT("color")), FLinearColor::White), B = AceCv::Color(AceJ::Get(R.Data, TEXT("color2")), A);
 		FLinearColor C = FLinearColor::LerpUsingHSV(A, B, 0.5f);
 		UMaterialInterface* Bm = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineDebugMaterials/VertexColorViewMode_ColorOnly.VertexColorViewMode_ColorOnly"));
@@ -169,11 +170,17 @@ public:
 		USceneComponent* Node = Rt.NodeOf(R.Ent);
 		if (!M || !S || !Node) return;
 		double LifeLo, LifeHi, SpLo, SpHi, SzLo, SzHi;
-		Range(R, TEXT("life"), 1, 2, LifeLo, LifeHi); Range(R, TEXT("speed"), 1, 2, SpLo, SpHi); Range(R, TEXT("size"), 0.2, 0.5, SzLo, SzHi);
+		Range(R, TEXT("life"), 0.5, 1.2, LifeLo, LifeHi); Range(R, TEXT("speed"), 1, 3, SpLo, SpHi); Range(R, TEXT("size"), 0.5, 1.5, SzLo, SzHi);
 		FVector G = AceCv::P(AceJ::Vec3(R.Data, TEXT("gravity"), FVector::ZeroVector));
-		double Radius = R.Num(TEXT("radius"), 0.3) * 100.0, Rate = R.Bool(TEXT("emitting"), true) ? R.Num(TEXT("rate"), 10) : 0;
-		int32 Cap = (int32)R.Num(TEXT("capacity"), 100);
-		float Dt = (float)Rt.Delta;
+		double Radius = R.Num(TEXT("radius"), 0.2) * 100.0, Rate = R.Bool(TEXT("emitting"), true) ? R.Num(TEXT("rate"), 60) : 0, Spread = R.Num(TEXT("spread"), 1);
+		int32 Cap = (int32)R.Num(TEXT("capacity"), 300);
+		// `timeScale` is the simulation seconds per frame (0.016 is real time); `local` moves the particles with the entity (2.2.14)
+		float Dt = (float)(Rt.Delta * FMath::Max(0.0001, R.Num(TEXT("timeScale"), 0.016) / 0.016));
+		const FVector NodeAt = Node->GetComponentLocation();
+		if (R.Bool(TEXT("local"), false) && S->HaveLast) { const FVector Moved = NodeAt - S->Last; for (FSim::FP& Q : S->P) Q.Pos += Moved; }
+		S->Last = NodeAt; S->HaveLast = true;
+		double Dir3[3] = { 0, Spread, 0 }; const bool HasDir = AceJ::Vec(AceJ::Get(R.Data, TEXT("direction")), 3, Dir3);
+		const FVector Centre = AceCv::P(FVector(Dir3[0], Dir3[1], Dir3[2])) * 0.01;
 		for (int32 K = S->P.Num() - 1; K >= 0; K--)
 		{
 			FSim::FP& P = S->P[K];
@@ -186,8 +193,10 @@ public:
 		while (S->Carry >= 1.0 && S->P.Num() < Cap)
 		{
 			S->Carry -= 1.0;
-			FVector Dir = S->Rng.GetUnitVector();
-			FSim::FP P; P.Pos = Origin + Dir * Radius * S->Rng.FRand(); P.Vel = Dir * (float)(S->Rng.FRandRange(SpLo, SpHi) * 100.0);
+			// born in a box of half-side `radius`, launched in a direction spread about the given one (up, if none) at a speed in range
+			const FVector Box(S->Rng.FRandRange(-1, 1), S->Rng.FRandRange(-1, 1), S->Rng.FRandRange(-1, 1));
+			const FVector Aim = Centre + 0.01 * AceCv::P(FVector(S->Rng.FRandRange(-Spread, Spread), S->Rng.FRandRange(-Spread, Spread) * (HasDir ? 1.0 : 0.4), S->Rng.FRandRange(-Spread, Spread)));
+			FSim::FP P; P.Pos = Origin + Box * Radius; P.Vel = Aim * (float)(S->Rng.FRandRange(SpLo, SpHi) * 100.0);
 			P.Age = 0; P.Life = (float)S->Rng.FRandRange(LifeLo, LifeHi); P.Size = (float)S->Rng.FRandRange(SzLo, SzHi);
 			S->P.Add(P);
 		}
@@ -413,10 +422,16 @@ public:
 				TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Rq = FHttpModule::Get().CreateRequest();
 				Rq->SetURL(Url); Rq->SetVerb(Method); Rq->SetTimeout((float)Timeout);
 				if (Hd.IsValid()) for (const auto& KV : Hd->Values) if (KV.Value->Type == EJson::String) Rq->SetHeader(FString(*KV.Key), KV.Value->AsString());
-				if (Method != TEXT("GET") && Method != TEXT("HEAD") && R.Has(TEXT("body"))) Rq->SetContentAsString(Body);
-				Rq->OnProcessRequestComplete().BindLambda([Finish, Url](FHttpRequestPtr, FHttpResponsePtr Resp, bool Ok)
+				if (Method != TEXT("GET") && Method != TEXT("HEAD") && R.Has(TEXT("body")))
 				{
-					if (Ok && Resp.IsValid()) Finish(true, Resp->GetResponseCode(), Resp->GetContentAsString(), TEXT(""), Resp->GetURL());
+					// `bodyEncoding`: text is sent as UTF-8, base64 is decoded and its bytes are sent (2.3.3)
+					if (R.Str(TEXT("bodyEncoding"), TEXT("text")) == TEXT("base64")) { TArray<uint8> Bytes; FBase64::Decode(Body, Bytes); Rq->SetContent(Bytes); }
+					else Rq->SetContentAsString(Body);
+				}
+				const bool B64 = R.Str(TEXT("responseEncoding"), TEXT("text")) == TEXT("base64");
+				Rq->OnProcessRequestComplete().BindLambda([Finish, Url, B64](FHttpRequestPtr, FHttpResponsePtr Resp, bool Ok)
+				{
+					if (Ok && Resp.IsValid()) Finish(true, Resp->GetResponseCode(), B64 ? FBase64::Encode(Resp->GetContent()) : Resp->GetContentAsString(), TEXT(""), Resp->GetURL());
 					else Finish(false, 0, TEXT(""), TEXT("network"), Url);
 				});
 				Rq->ProcessRequest();
@@ -425,6 +440,7 @@ public:
 			{
 				// an address relative to the game: its own files
 				FString Text; bool Found = FFileHelper::LoadFileToString(Text, *Rt.Resolve(Url));
+				if (Found && R.Str(TEXT("responseEncoding"), TEXT("text")) == TEXT("base64")) { TArray<uint8> Bytes; FFileHelper::LoadFileToArray(Bytes, *Rt.Resolve(Url)); Text = FBase64::Encode(Bytes); }
 				Rt.Late.Enqueue([Finish, Found, Text, Url]() { Finish(true, Found ? 200 : 404, Found ? Text : FString(), TEXT(""), Url); });
 			}
 		}

@@ -256,6 +256,9 @@ void UAceSubsystem::WriteReserved(double Dt)
 			else Word.AppendChar(C);
 		}
 		Launch->SetArrayField(TEXT("arguments"), Argv);
+		Launch->SetBoolField(TEXT("dependent"), bDependent);
+		Launch->SetBoolField(TEXT("trustExternal"), bTrustExternal);
+		LaunchText = AceJ::Write(Launch);
 		St->SetObjectField(TEXT("launch"), Launch);
 	}
 	FObj Uts = AceJ::Ensure(Eng, TEXT("utilities"));
@@ -306,18 +309,71 @@ void UAceSubsystem::WriteReserved(double Dt)
 
 // ---------------------------------------------------------------- the document, as entities and components
 
+bool UAceSubsystem::Foreign(const TArray<FString>& Tags) const
+{
+	const bool Only = Tags.Contains(TEXT("dependent")), Never = Tags.Contains(TEXT("independent"));
+	return (Only && Never) || (Only && !bDependent) || (Never && bDependent);
+}
+
+/** What `launch` says is fixed for the run: put back as it was. */
+void UAceSubsystem::KeepLaunch()
+{
+	if (LaunchText.IsEmpty()) return;
+	FObj L = AceJ::Parse(LaunchText);
+	if (!L.IsValid()) return;
+	AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(AceJ::Ensure(Root, TEXT("packages")), TEXT("engine")), TEXT("properties")), TEXT("meta")), TEXT("state"))->SetObjectField(TEXT("launch"), L);
+}
+
+/** Whether what the host adds is trusted is what the document said when it was loaded: the `trustExternal` of its `world` (2.2.22). Read once, not again. */
+static FObj AceWorldIn(const FObj& Utilities)
+{
+	if (!Utilities.IsValid()) return nullptr;
+	for (const auto& U : Utilities->Values)
+	{
+		if (!U.Value.IsValid() || U.Value->Type != EJson::Object) continue;
+		FObj Props = AceJ::Obj(U.Value->AsObject(), TEXT("properties"));
+		if (!Props.IsValid()) continue;
+		TArray<FString> Tags = AceJ::StrList(AceJ::Get(Props, TEXT("tags")));
+		if (Tags.Contains(TEXT("telos-ace")) && Tags.Contains(TEXT("world"))) return Props;
+	}
+	return nullptr;
+}
+
+/** The `world` of 2.2.22: in the root entity or in a package directly in the root, the first found. */
+bool UAceSubsystem::Trusts()
+{
+	FObj Found = AceWorldIn(AceJ::Obj(Root, TEXT("utilities")));
+	FObj Pks = AceJ::Obj(Root, TEXT("packages"));
+	if (!Found.IsValid() && Pks.IsValid())
+		for (const auto& KV : Pks->Values)
+		{
+			if (KV.Key == TEXT("engine") || KV.Key == TEXT("external")) continue;
+			if (!KV.Value.IsValid() || KV.Value->Type != EJson::Object) continue;
+			FObj Pkg = KV.Value->AsObject();
+			if (Foreign(AceJ::StrList(AceJ::Get(AceJ::Obj(AceJ::Obj(Pkg, TEXT("properties")), TEXT("meta")), TEXT("tags"))))) continue;
+			Found = AceWorldIn(AceJ::Obj(Pkg, TEXT("utilities")));
+			if (Found.IsValid()) break;
+		}
+	FObj Data = Found.IsValid() ? AceJ::Obj(Found, TEXT("data")) : nullptr;
+	bool Yes = false;
+	return Data.IsValid() && Data->TryGetBoolField(TEXT("trustExternal"), Yes) && Yes;
+}
+
 void UAceSubsystem::Collect()
 {
+	if (!bTrustRead) { bTrustRead = true; bTrustExternal = Trusts(); }
 	for (auto& E : EntStore) OldEnts.Add(MoveTemp(E));
 	for (auto& R : RecStore) OldRecs.Add(MoveTemp(R));
 	EntStore.Reset(); RecStore.Reset();
 	Recs.Reset(); Ents.Reset(); RecByKey.Reset(); EntByKey.Reset();
 	FObj Pk = AceJ::Obj(Root, TEXT("packages"));
+	// what a host adds is its own: a package of that name in the document is discarded on load (2.1.7.2)
+	if (Pk.IsValid() && !bDependent) Pk->RemoveField(TEXT("external"));
 	TArray<FString> Top = AceJ::Keys(Pk);
 	for (const FString& K : Top) if (K != TEXT("engine")) Walk(Pk, K, TArray<FString>(), nullptr);
 }
 
-bool UAceSubsystem::Walk(const FObj& ParentPkgs, const FString& Key, TArray<FString> BasePath, FAceEnt* Parent)
+bool UAceSubsystem::Walk(const FObj& ParentPkgs, const FString& Key, TArray<FString> BasePath, FAceEnt* Parent, bool bHidden, bool bExternal)
 {
 	FVal V = ParentPkgs->TryGetField(Key);
 	if (!V.IsValid()) return false;
@@ -330,7 +386,11 @@ bool UAceSubsystem::Walk(const FObj& ParentPkgs, const FString& Key, TArray<FStr
 	E->Key = FString::Join(Path, TEXT(".")); E->Path = Path; E->Pkg = Pkg; E->Parent = Parent;
 	FObj Meta = AceJ::Ensure(AceJ::Ensure(Pkg, TEXT("properties")), TEXT("meta"));
 	E->Data = AceJ::Ensure(Meta, TEXT("data")); E->State = AceJ::Ensure(Meta, TEXT("state"));
-	for (const FString& T : AceJ::StrList(AceJ::Get(Meta, TEXT("tags")))) E->Tags.Add(T);
+	const TArray<FString> MetaTags = AceJ::StrList(AceJ::Get(Meta, TEXT("tags")));
+	for (const FString& T : MetaTags) E->Tags.Add(T);
+	// a thing tagged for one kind of host is not acknowledged on the other; the tag holds for all beneath it (2.1.7.1)
+	bHidden = bHidden || Foreign(MetaTags);
+	bExternal = bExternal || MetaTags.Contains(TEXT("external"));
 	Ents.Add(E); EntByKey.Add(E->Key, E);
 	FObj Uts = AceJ::Obj(Pkg, TEXT("utilities"));
 	if (Uts.IsValid())
@@ -345,6 +405,10 @@ bool UAceSubsystem::Walk(const FObj& ParentPkgs, const FString& Key, TArray<FStr
 			FString Type;
 			for (const FString& T : Tags) if (T != TEXT("telos-ace")) { Type = T; break; }
 			if (Type.IsEmpty()) continue;
+			// not acknowledged here: a utility without the tag (2.1.1.1), still in the document
+			if (bHidden || Foreign(Tags)) continue;
+			static const TSet<FString> Dangerous = { TEXT("script"), TEXT("capture"), TEXT("command"), TEXT("http"), TEXT("listen"), TEXT("serial"), TEXT("socket"), TEXT("speech"), TEXT("storage") };
+			if ((bExternal || Tags.Contains(TEXT("external"))) && Dangerous.Contains(Type) && !bTrustExternal) continue;
 			RecStore.Add(MakeUnique<FAceRec>());
 			FAceRec* R = RecStore.Last().Get();
 			R->Key = E->Key + TEXT(".") + KName; R->Type = Type; R->Name = KName; R->Ent = E; R->Node = Node; R->Props = Props;
@@ -356,7 +420,7 @@ bool UAceSubsystem::Walk(const FObj& ParentPkgs, const FString& Key, TArray<FStr
 	if (Kids.IsValid())
 	{
 		TArray<FString> Ks = AceJ::Keys(Kids);
-		for (const FString& K : Ks) Walk(Kids, K, Path, E);
+		for (const FString& K : Ks) Walk(Kids, K, Path, E, bHidden, bExternal);
 	}
 	return true;
 }
@@ -384,6 +448,9 @@ void UAceSubsystem::Reconcile()
 	for (auto& KV : Insts) KV.Value.Seen = false;
 	TSet<FString> SeenEnt;
 	for (FAceEnt* E : Ents) { SeenEnt.Add(E->Key); Entity(E); }
+	// a type this host does not know has no effect, and says so (2.1.1.1)
+	if (KnownTypes.Num() == 0) { KnownTypes.Add(TEXT("script")); for (TSharedPtr<FAceOp>& Op : Ops) KnownTypes.Add(Op->Type()); }
+	for (FAceRec* R : Recs) if (!KnownTypes.Contains(R->Type)) R->Set(TEXT("supported"), AceJ::B(false));
 	for (TSharedPtr<FAceOp>& Op : Ops)
 		for (FAceRec* R : Recs)
 		{

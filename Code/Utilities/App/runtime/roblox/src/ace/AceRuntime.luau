@@ -27,6 +27,8 @@ local AceDocument = require(script.Parent.AceDocument)
 local AceOperators = require(script.Parent.AceOperators)
 
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
 
 local AceRuntime = {}
 AceRuntime.__index = AceRuntime
@@ -66,6 +68,19 @@ export type Runtime = typeof(setmetatable({} :: {
 
 	_said: { [string]: boolean },
 	trace: string?,
+
+	-- What kind of host this is (spec 2.1.7): a platform that puts things of its
+	-- own into the game (a character for each player) is dependent. Whether what
+	-- it adds is trusted is read from the document once, as it is loaded.
+	dependent: boolean,
+	trust: boolean,
+	-- what `launch` says (2.1.3), as text: fixed for the run, put back after
+	-- every script
+	launchText: string,
+	-- fixed steps owed (2.1.2.6)
+	spent: number,
+	-- where the host last put each player's character, as the entity says it
+	written: { [string]: { number } },
 }, AceRuntime))
 
 -- ------------------------------------------------------------------- setup
@@ -96,7 +111,23 @@ function AceRuntime.new(documentJson: string, manifestJson: string?, scriptsFold
 
 		_said = {},
 		trace = traceTarget,
+
+		dependent = true,
+		trust = false,
+		launchText = "",
+		spent = 0,
+		written = {},
 	}, AceRuntime)
+
+	-- What a host adds is its own: a package of that name in the document is
+	-- discarded on load (2.1.7.2), and trust is what the document says now.
+	local root: any = self.data
+
+	if type(root) == "table" and type(root.packages) == "table" then
+		root.packages[AceDocument.EXTERNAL] = nil
+	end
+
+	self.trust = AceDocument.trusts(self.data, true)
 
 	-- The identity a script is compiled under has characters no filesystem
 	-- should carry in a name, so the file it became was sanitized, and the
@@ -432,6 +463,13 @@ function AceRuntime._reconcile(self: Runtime)
 			continue
 		end
 
+		-- a type this host does not know has no effect, and says so (2.1.1.1)
+		if ORDER[record.type] == nil then
+
+			self:setState(record, { supported = false })
+			continue
+		end
+
 		present[AceDocument.identity(record)] = record
 	end
 
@@ -491,6 +529,9 @@ function AceRuntime._reconcile(self: Runtime)
 		local object = AceOperators.create(self :: any, record.type, built)
 
 		if object == nil then
+
+			-- nothing was built for it here: it has no effect, and says so (2.1.1.1)
+			self:setState(record, { supported = false })
 			continue
 		end
 
@@ -602,7 +643,210 @@ end
 -- exports, which is the exact same (state, path) -> patch|nil contract every
 -- other adapter's script host honours; only where the compiling happened is
 -- different.
-function AceRuntime._runScripts(self: Runtime)
+-- What `launch` says is fixed for the run (2.1.3): put back as it was after every
+-- script, whatever the script did to it.
+function AceRuntime._keepLaunch(self: Runtime)
+
+	if self.launchText == "" then
+		return
+	end
+
+	local root: any = self.data
+
+	if type(root) ~= "table" then
+		return
+	end
+
+	if type(root.packages) ~= "table" then
+		root.packages = {}
+	end
+
+	local engine: any = root.packages[AceDocument.RESERVED]
+
+	if type(engine) ~= "table" then
+		engine = {}
+		root.packages[AceDocument.RESERVED] = engine
+	end
+
+	if type(engine.properties) ~= "table" then
+		engine.properties = {}
+	end
+
+	if type(engine.properties.meta) ~= "table" then
+		engine.properties.meta = {}
+	end
+
+	if type(engine.properties.meta.state) ~= "table" then
+		engine.properties.meta.state = {}
+	end
+
+	engine.properties.meta.state.launch = HttpService:JSONDecode(self.launchText)
+end
+
+local function untag(packages: any, top: boolean)
+
+	if type(packages) ~= "table" then
+		return
+	end
+
+	local function strip(tags: any)
+
+		if type(tags) ~= "table" then
+			return
+		end
+
+		for index = #(tags :: { any }), 1, -1 do
+
+			if (tags :: { any })[index] == "external" then
+				table.remove(tags :: { any }, index)
+			end
+		end
+	end
+
+	for key, pkg in pairs(packages :: { [string]: any }) do
+
+		if type(pkg) == "table" and not (top and key == AceDocument.EXTERNAL) then
+
+			if type(pkg.properties) == "table" and type(pkg.properties.meta) == "table" then
+				strip(pkg.properties.meta.tags)
+			end
+
+			if type(pkg.utilities) == "table" then
+
+				for _, utility in pairs(pkg.utilities :: { [string]: any }) do
+
+					if type(utility) == "table" and type(utility.properties) == "table" then
+						strip(utility.properties.tags)
+					end
+				end
+			end
+
+			untag(pkg.packages, false)
+		end
+	end
+end
+
+-- What a dependent host adds to the document (2.1.7.2): an entity tagged
+-- `external` for each player's character, named by the host, beneath the package
+-- aliased `external` in the root. The host adds, changes and removes only what
+-- is tagged so, and what a script writes to it takes effect as far as the host
+-- lets a game do what it says: a game may move a player's character, not change
+-- who the player is. The tag is the host's alone (a script can neither add nor
+-- take it away), and a script cannot remove an entity (the host does, when the
+-- player has left). A `world` with `locked: true` (2.1.7.3) asks the host to put
+-- nothing of its own in.
+function AceRuntime._external(self: Runtime)
+
+	local root: any = self.data
+
+	if type(root.packages) ~= "table" then
+		root.packages = {}
+	end
+
+	untag(root.packages, true)
+
+	local world: any = AceDocument.world(root, self.dependent)
+
+	if not self.dependent or (world ~= nil and type(world.data) == "table" and world.data.locked == true) then
+
+		root.packages[AceDocument.EXTERNAL] = nil
+		return
+	end
+
+	local held: any = root.packages[AceDocument.EXTERNAL]
+
+	if type(held) ~= "table" then
+		held = {}
+		root.packages[AceDocument.EXTERNAL] = held
+	end
+
+	-- the package is the host's: what a script put in it that is not the host's
+	-- is not kept
+	held.properties = nil
+	held.utilities = nil
+
+	if type(held.packages) ~= "table" then
+		held.packages = {}
+	end
+
+	local entities: any = held.packages
+	local present: { [string]: boolean } = {}
+
+	for _, player in ipairs(Players:GetPlayers()) do
+
+		local key = "player_" .. tostring(player.UserId)
+		present[key] = true
+
+		local entity: any = entities[key]
+
+		if type(entity) ~= "table" then
+			entity = {}
+			entities[key] = entity
+		end
+
+		entity.utilities = nil
+		entity.packages = nil
+		entity.properties = { meta = { tags = { "external" }, data = entity.properties and entity.properties.meta
+			and type(entity.properties.meta.data) == "table" and entity.properties.meta.data or {} } }
+
+		local data: any = entity.properties.meta.data
+
+		-- who the player is, is the host's to say
+		data.name = player.Name
+		data.displayName = player.DisplayName
+		data.userId = player.UserId
+
+		local character = player.Character
+
+		if character ~= nil then
+
+			local pivot = character:GetPivot()
+			local asked: any = data.position
+			local last = self.written[key]
+
+			-- a game that moved the entity moved the player's character
+			if type(asked) == "table" and last ~= nil
+				and (asked[1] ~= last[1] or asked[2] ~= last[2] or asked[3] ~= last[3]) then
+
+				character:PivotTo(
+					CFrame.new(asked[1] :: number, asked[2] :: number, asked[3] :: number)
+						* (pivot - pivot.Position)
+				)
+
+				pivot = character:GetPivot()
+			end
+
+			local at = pivot.Position
+
+			data.position = { at.X, at.Y, at.Z }
+			self.written[key] = { at.X, at.Y, at.Z }
+		end
+	end
+
+	for key in pairs(entities :: { [string]: any }) do
+
+		if not present[key] then
+
+			entities[key] = nil
+			self.written[key] = nil
+		end
+	end
+end
+
+local function phaseOf(record: any): string
+
+	local phase = record.data.phase
+
+	if type(phase) == "string" then
+		return phase
+	end
+
+	return "update"
+end
+
+-- Runs the scripts of a phase, in ascending order and then in document order
+-- (2.1.4.3). Each script's output is applied before the next runs.
+function AceRuntime._runScripts(self: Runtime, phase: string)
 
 	local due = {}
 
@@ -612,7 +856,11 @@ function AceRuntime._runScripts(self: Runtime)
 			continue
 		end
 
-		if record.data.enabled == false then
+		if record.data.enabled == false or record.data.helper == true then
+			continue
+		end
+
+		if phaseOf(record) ~= phase then
 			continue
 		end
 
@@ -635,6 +883,15 @@ function AceRuntime._runScripts(self: Runtime)
 
 		local id = AceDocument.identity(record)
 		local module = self.scripts[id]
+		local began = os.clock()
+
+		-- the document is not handed over as a structure here: a script that asks
+		-- for one is in error and does not run (2.1.4.5)
+		if record.data.input == "object" then
+
+			self:setState(record, { error = "unsupported input" })
+			continue
+		end
 
 		if module == nil then
 
@@ -664,8 +921,8 @@ function AceRuntime._runScripts(self: Runtime)
 			continue
 		end
 
-		local state = game:GetService("HttpService"):JSONEncode(self.data)
-		local path = game:GetService("HttpService"):JSONEncode(record.path)
+		local state = HttpService:JSONEncode(self.data)
+		local path = HttpService:JSONEncode(record.path)
 
 		local ran, output = pcall(held.run, state, path)
 
@@ -675,7 +932,14 @@ function AceRuntime._runScripts(self: Runtime)
 			continue
 		end
 
-		self:setState(record, { error = nil })
+		local held_state: any = self.state[id]
+		local runs = if type(held_state) == "table" and type(held_state.runs) == "number" then held_state.runs else 0
+
+		self:setState(record, {
+			error = AceOperators.ABSENT,
+			runs = runs + 1,
+			duration = os.clock() - began,
+		})
 
 		if output == nil or output == "" then
 			continue
@@ -684,7 +948,7 @@ function AceRuntime._runScripts(self: Runtime)
 		local decoded = nil
 
 		local decodeOk = pcall(function()
-			decoded = game:GetService("HttpService"):JSONDecode(output)
+			decoded = HttpService:JSONDecode(output)
 		end)
 
 		if not decodeOk then
@@ -699,7 +963,12 @@ function AceRuntime._runScripts(self: Runtime)
 			self.data = AceDocument.merge(self.data, decoded)
 		end
 
-		self.resolved = AceDocument.collect(self.data)
+		-- nothing in `launch` can be changed from within the game, and the tag
+		-- `external` is the host's alone
+		self:_keepLaunch()
+		self:_external()
+
+		self.resolved = AceDocument.collect(self.data, { dependent = self.dependent, trust = self.trust })
 	end
 end
 
@@ -823,8 +1092,14 @@ function AceRuntime._reserve(self: Runtime, delta: number)
 
 	local scale: number = if type(timeData.scale) == "number" then timeData.scale else 1
 
+	-- what the game runs in (2.1.3); a Roblox experience has no command line and
+	-- no address to give, so neither `arguments` nor `url` is there
+	local launch = { engine = "roblox", dependent = self.dependent, trustExternal = self.trust }
+
+	self.launchText = HttpService:JSONEncode(launch)
+
 	root.packages[AceDocument.RESERVED] = {
-		properties = { meta = { state = { references = {}, launch = { engine = "roblox" } } } },
+		properties = { meta = { state = { references = {}, launch = launch } } },
 		utilities = {
 			time = {
 				properties = {
@@ -853,9 +1128,51 @@ function AceRuntime.step(self: Runtime, delta: number)
 
 	self:_reserve(delta)
 
-	self.resolved = AceDocument.collect(self.data)
+	self:_external()
 
-	self:_runScripts()
+	local host = { dependent = self.dependent, trust = self.trust }
+
+	self.resolved = AceDocument.collect(self.data, host)
+
+	if self.frame == 1 then
+		self:_runScripts("start")
+	end
+
+	self:_runScripts("update")
+
+	-- a fixed step (2.1.2.6) for each that the time since the last frame owes
+	local fixed = 1 / 60
+
+	for _, record in ipairs(self.resolved.components) do
+
+		if record.type == "world" and not record.reserved then
+
+			if type(record.data.step) == "number" and record.data.step > 0 then
+				fixed = math.max(0.001, record.data.step)
+			end
+
+			break
+		end
+	end
+
+	local timeData: any = nil
+	local reserved: any = (self.data :: any).packages[AceDocument.RESERVED]
+
+	if type(reserved) == "table" and type(reserved.utilities) == "table" and type(reserved.utilities.time) == "table" then
+		timeData = reserved.utilities.time.properties and reserved.utilities.time.properties.data
+	end
+
+	local scale: number = if type(timeData) == "table" and type(timeData.scale) == "number" then timeData.scale else 1
+
+	self.spent = math.min(self.spent + math.min(delta, 0.25) * scale, fixed * 4)
+
+	while self.spent >= fixed - 0.000000001 do
+
+		self.spent -= fixed
+		self:_runScripts("step")
+	end
+
+	self.resolved = AceDocument.collect(self.data, host)
 
 	self:_reconcile()
 	self:_reflect()
@@ -870,6 +1187,14 @@ function AceRuntime.step(self: Runtime, delta: number)
 end
 
 function AceRuntime.start(self: Runtime)
+
+	-- a `world` with `locked: true` asks the host to put nothing of its own into
+	-- the game (2.1.7.3): no character is made for a player
+	local world: any = AceDocument.world(self.data, self.dependent)
+
+	if world ~= nil and type(world.data) == "table" and world.data.locked == true then
+		Players.CharacterAutoLoads = false
+	end
 
 	RunService.Heartbeat:Connect(function(delta)
 		self:step(delta)
