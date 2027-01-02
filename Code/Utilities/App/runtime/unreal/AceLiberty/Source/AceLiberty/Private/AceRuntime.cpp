@@ -5,6 +5,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/Engine.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInput.h"
 #include "GameFramework/WorldSettings.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -300,7 +301,16 @@ void UAceSubsystem::WriteReserved(double Dt)
 	FObj An = MakeShared<FJsonObject>();
 	An->SetNumberField(TEXT("x"), Mx / Size.X); An->SetNumberField(TEXT("y"), 1.0 - My / Size.Y); // how far it moved this frame, in shares of the screen (up is positive): the controller's own count, which the position does not give while the cursor is captured
 	float Ddx = 0, Ddy = 0;
-	if (Pc) Pc->GetInputMouseDelta(Ddx, Ddy);
+	if (Pc)
+	{
+		Pc->GetInputMouseDelta(Ddx, Ddy);
+		// the controller's count is the mouse's own times the input settings' sensitivity for the axis (0.07 unless the project says otherwise): taken back, so that a turn of the mouse is the same share of the screen as in the other engines
+		FInputAxisProperties Px, Py;
+		double Sx = 0.07, Sy = 0.07;
+		if (Pc->PlayerInput && Pc->PlayerInput->GetAxisProperties(EKeys::MouseX, Px) && Px.Sensitivity > 1e-4f) Sx = Px.Sensitivity;
+		if (Pc->PlayerInput && Pc->PlayerInput->GetAxisProperties(EKeys::MouseY, Py) && Py.Sensitivity > 1e-4f) Sy = Py.Sensitivity;
+		Ddx = (float)(Ddx / Sx); Ddy = (float)(Ddy / Sy);
+	}
 	if (Ddx == 0 && Ddy == 0 && PointerSeen && !CursorLocked && !CursorJustChanged) { Ddx = Mx - PrevMx; Ddy = -(My - PrevMy); }
 	An->SetNumberField(TEXT("dx"), Ddx / Size.X); An->SetNumberField(TEXT("dy"), Ddy / Size.Y);
 	PrevMx = Mx; PrevMy = My; PointerSeen = true;

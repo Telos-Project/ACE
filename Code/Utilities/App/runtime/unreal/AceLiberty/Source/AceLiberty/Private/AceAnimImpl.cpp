@@ -27,7 +27,7 @@ void FAceAnimProxy::Update(float Dt)
 // root's own turn (the hips here lean a few degrees, which the spine undoes), so the body leans the other way. The turn is the clip's own, in the
 // same frame as the reference pose, and is put back; the root's travel is still left out. The root's own offset (a biped's hips, raised by the nodes above
 // it) is in that frame too, so it is turned with it: left as it is, the body hangs to one side of the entity, and turns about a point that is not its own.
-static void KeepRootTurn(UAnimSequence* Seq, const FAnimExtractContext& Ctx, FPoseContext& Posed, const FQuat& Turn)
+static void KeepRootTurn(UAnimSequence* Seq, const FAnimExtractContext& Ctx, FPoseContext& Posed, const FQuat& Turn, double Scale)
 {
 	if (!Seq || !Seq->bEnableRootMotion || Posed.Pose.GetNumBones() < 1) return;
 	FPoseContext Raw(Posed);
@@ -36,7 +36,7 @@ static void KeepRootTurn(UAnimSequence* Seq, const FAnimExtractContext& Ctx, FPo
 	{ FAnimationPoseData D(Raw); Seq->GetAnimationPose(D, Ctx); }
 	Seq->bEnableRootMotion = true;
 	Posed.Pose[FCompactPoseBoneIndex(0)].SetRotation(Turn * Raw.Pose[FCompactPoseBoneIndex(0)].GetRotation());
-	Posed.Pose[FCompactPoseBoneIndex(0)].SetTranslation(Turn.RotateVector(Raw.Pose[FCompactPoseBoneIndex(0)].GetTranslation()));
+	Posed.Pose[FCompactPoseBoneIndex(0)].SetTranslation(Turn.RotateVector(Raw.Pose[FCompactPoseBoneIndex(0)].GetTranslation()) * Scale);
 }
 
 bool FAceAnimProxy::Evaluate(FPoseContext& Output)
@@ -50,17 +50,17 @@ bool FAceAnimProxy::Evaluate(FPoseContext& Output)
 	{
 		FAnimationPoseData D(Output);
 		A->GetAnimationPose(D, Ca);
-		KeepRootTurn(A, Ca, Output, RootTurn);
+		KeepRootTurn(A, Ca, Output, RootTurn, RootScale);
 		return true;
 	}
 	FPoseContext Fresh(Output), Old(Output);
 	Fresh.ResetToRefPose(); Old.ResetToRefPose();
 	FAnimationPoseData Da(Fresh), Db(Old), Out(Output);
 	A->GetAnimationPose(Da, Ca);
-	KeepRootTurn(A, Ca, Fresh, RootTurn);
+	KeepRootTurn(A, Ca, Fresh, RootTurn, RootScale);
 	FAnimExtractContext Cb(static_cast<double>(TimeBefore), true, FDeltaTimeRecord(), true);
 	B->GetAnimationPose(Db, Cb);
-	KeepRootTurn(B, Cb, Old, RootTurn);
+	KeepRootTurn(B, Cb, Old, RootTurn, RootScale);
 	float W = FMath::Clamp(1.f - FadeLeft / Fade, 0.f, 1.f);   // how far into the new clip
 	W = W * W * (3.f - 2.f * W);
 	FAnimationRuntime::BlendTwoPosesTogether(Db, Da, 1.f - W, Out);

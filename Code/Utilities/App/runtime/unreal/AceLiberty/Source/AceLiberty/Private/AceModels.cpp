@@ -153,14 +153,15 @@ public:
 			{
 				// the nodes above the skeleton's root bone: their turn is in the reference pose and not in the clip's track for the root
 				FQuat Turn = FQuat::Identity;
+				double TurnScale = 1.0;
 				FString Root = S->GetSkeletalMeshAsset()->GetRefSkeleton().GetBoneName(0).ToString();
 				FglTFRuntimeNode Nd;
 				if (Asset && (Asset->GetNodeByName(Root, Nd) || Asset->GetNodeByName(Root.Replace(TEXT("_"), TEXT(":")), Nd)) && Nd.ParentIndex != INDEX_NONE)
 				{
 					FTransform Up;
-					if (Asset->BuildTransformFromNodeBackward(Nd.ParentIndex, Up)) Turn = Up.GetRotation();
+					if (Asset->BuildTransformFromNodeBackward(Nd.ParentIndex, Up)) { Turn = Up.GetRotation(); TurnScale = Up.GetScale3D().X; if (TurnScale < 1e-6) TurnScale = 1.0; }
 				}
-				In->SetRootTurn(Turn);
+				In->SetRootTurn(Turn, TurnScale);
 				// the clips now carry that turn, so the turn made when the model was loaded (a guess from its extent) is let go of: both would lay it down
 				if (!Turn.IsIdentity(1e-3)) S->SetRelativeRotation(FQuat::Identity);
 			}
